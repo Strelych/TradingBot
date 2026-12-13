@@ -243,6 +243,10 @@
   <p>Результаты исследования учитываются отдельно от доходности счёта.</p>
   <div id="learn-results" class="ops-table"></div><p id="learn-exclude"></p>
  </div>
+ <div class="section"><div class="section-title">Закрытые сделки портфелей</div>
+  <p>Только позиции, открытые в этой версии сравнения. PnL в USDT после расходов.</p>
+  <div id="learn-executions" class="ops-table"></div>
+ </div>
  <div class="section"><div class="section-title">CatBoost и история изменений</div>
   <div id="learn-models" class="ops-table"></div><div id="learn-policy" class="ops-table"></div>
  </div>
@@ -706,9 +710,11 @@ async function loadSelf(){
  const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
  const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
  try{
-  const [pairs,e,l,d,p]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance'].map(x=>requestOps(x)));
+  const [pairs,e,l,d,p,ex]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio'].map(x=>requestOps(x)));
   const m=l.ml;
-  chips('learn-head',[e.promoted?'Кандидат принят':e.rejected?'Откат':'Идёт сравнение',e.days.length+' / 30 дней',e.candidate.independent+' / 100 независимых сделок',e.candidate.active+' / 20 активных дней','Готовность '+pct(e.ready),'Обучение '+(m.training||0)+' / 500','Проверка '+(m.validation||0)+' / 100']);
+  const n=l.progress||m;
+  cells('learn-executions',['Портфель','Стратегия','Сторона','Режим','N','В плюсе','PnL, USDT'],ex.map(x=>[roles[x.book],x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net)]));
+  chips('learn-head',[e.promoted?'Кандидат принят':e.rejected?'Откат':'Идёт сравнение',e.days.length+' / 30 дней',e.candidate.independent+' / 100 независимых сделок',e.candidate.active+' / 20 активных дней','Готовность '+pct(e.ready),'Обучение '+(n.training||0)+' / 500','Проверка '+(n.validation||0)+' / 100']);
   $('learn-state').textContent=[l.error,'Старт '+when(e.start),m.status,'Следующая проверка '+when(l.next),'Основная модель '+(l.active||'правила'),'Кандидат '+(l.challenger||'статистика')].filter(Boolean).join(' · ');
   cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v,fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,fmt(e[k].pf),fmt(e[k].stress)]));
   compareLines(e);

@@ -34,7 +34,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.0.0-paper"
+VERSION = "v15.0.1-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -2848,4 +2848,7 @@ if __name__ == "__main__":
 async def intelligence_api(request: Request):
     if not hasattr(state, "league"):
         raise HTTPException(409, "Самообучение доступно на данных Bybit")
-    return state.league.api(request.url.path.removeprefix("/api/"))
+    path = request.url.path.removeprefix("/api/")
+    if path == "performance" and request.query_params.get("source") == "portfolio":
+        path = "executions"
+    return state.league.api(path)

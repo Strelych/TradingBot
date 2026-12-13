@@ -23,18 +23,18 @@ def packed(folder):
     import duckdb
 
     previous = None
-    with duckdb.connect(config={"threads": 1, "memory_limit": "128MB"}) as db:
-        for path in sorted((folder / "1").glob("*.parquet")):
+    for path in sorted((folder / "1").glob("*.parquet")):
+        with duckdb.connect(config={"threads": 1, "memory_limit": "64MB"}) as db:
             if not path.with_suffix(".aggregated").exists():
                 continue
             rows = db.execute(
                 "SELECT ts,o,h,l,c,v FROM read_parquet(?) ORDER BY ts", [str(path)]
             ).fetchall()
-            for row in rows:
-                if previous is not None and row[0] - previous != 60:
-                    raise ValueError(f"Gap or overlapping imports at {row[0]}")
-                previous = row[0]
-                yield list(row)
+        for row in rows:
+            if previous is not None and row[0] - previous != 60:
+                raise ValueError(f"Gap or overlapping imports at {row[0]}")
+            previous = row[0]
+            yield list(row)
 
 
 def replay(bot, series, strategy, contracts=None, funding=None):
@@ -55,6 +55,12 @@ def replay(bot, series, strategy, contracts=None, funding=None):
     bot.paper_engine = bot.PaperTradingEngine(cfg["virtual_balance"])
     bot.state = st = bot.BotState()
     st.db_conn, st.db_cursor = bot.init_db()
+    last_id = st.db_conn.execute("SELECT coalesce(max(id),0) FROM trades").fetchone()[0]
+    first_id = last_id
+    if auto:
+        from types import SimpleNamespace
+
+        st.market = SimpleNamespace(metrics={}, returns={})
     st.ws_connected = st.is_trading = True
     groups = {
         s: {tf: Bars(int(tf)) for tf in ["1", "5", "15", "60", "240"]} for s in series
@@ -88,6 +94,11 @@ def replay(bot, series, strategy, contracts=None, funding=None):
                 s, info, {tf: [*g.closed, None] for tf, g in groups[s].items()}, ts
             )
             st.frames[s]["available"] = groups[s]["1"].closed[-1][5] * 0.01
+            if auto:
+                st.orderbooks[s] = dict(
+                    bids={o * (1 - half): st.frames[s]["available"]},
+                    asks={o * (1 + half): st.frames[s]["available"]},
+                )
         bot.guard_account(ts)
         order = sorted(st.frames)
         if auto:
@@ -169,7 +180,8 @@ def replay(bot, series, strategy, contracts=None, funding=None):
             now=ts + 59,
         )
     by_side = st.db_conn.execute(
-        "SELECT side,count(*),round(sum(pnl),5) FROM trades GROUP BY side"
+        "SELECT side,count(*),round(sum(pnl),5) FROM trades WHERE id>? GROUP BY side",
+        (first_id,),
     ).fetchall()
     st.db_conn.close()
     return dict(

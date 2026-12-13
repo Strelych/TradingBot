@@ -98,6 +98,33 @@ def compare(model, rows):
     return dict(net=net, dd=dd, kept=kept, days=len(daily))
 
 
+def progress(db, signature, now):
+    split = now - 30 * DAY
+    seals = [
+        json.loads(r[0]).get("start", -200 * DAY)
+        for r in db.execute("SELECT state FROM qualification")
+    ]
+    early = late = fence = 0
+    for t, e in db.execute(
+        """SELECT entry,exit FROM (SELECT entry,exit FROM trials WHERE valid=1 AND signature=? AND entry>=?
+          AND exit<? AND features IS NOT NULL ORDER BY exit DESC LIMIT 100000) ORDER BY exit""",
+        (signature, now - 180 * DAY, now),
+    ):
+        if (
+            t < fence
+            or e < t
+            or any(t < start + 120 * DAY and e >= start for start in seals)
+            or t < split <= e
+        ):
+            continue
+        if e < split:
+            early += 1
+        else:
+            late += 1
+        fence = e
+    return dict(training=early, validation=late, ts=now)
+
+
 def split_rows(records, seals, split):
     fence = 0
     fit, test = [], []

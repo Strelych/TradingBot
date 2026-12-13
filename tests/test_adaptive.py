@@ -286,3 +286,23 @@ def test_simulation_fault_cannot_prevent_exits(account, monkeypatch):
         assert a.fault and not account.open_positions
     finally:
         a.close()
+
+
+def test_archive_keeps_policy(tmp_path):
+    import sqlite3, gzip
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "data.db")) as db:
+        db.executescript(adaptive.SCHEMA)
+        db.executemany(
+            "INSERT INTO journal(ts,kind) VALUES(?,?)",
+            [(1, "observation"), (2, "policy"), (3, "closed")],
+        )
+        db.commit()
+        adaptive.archive_journal(tmp_path, db, 10 * 86400)
+        assert [x[0] for x in db.execute("SELECT kind FROM journal ORDER BY id")] == [
+            "policy",
+            "closed",
+        ]
+        line = gzip.decompress(next((tmp_path / "decisions").glob("*.gz")).read_bytes())
+        assert json.loads(line)[4] == "observation"

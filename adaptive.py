@@ -1,5 +1,6 @@
 """Online experiments. Only the server's paper executor can place or fill orders."""
 
+import gzip
 import json
 import math
 import sqlite3
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS adaptive_state(id INTEGER PRIMARY KEY,body TEXT);
 CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,ts REAL,version TEXT,book TEXT,kind TEXT,symbol TEXT,strategy TEXT,side TEXT,decision TEXT,reason TEXT,body TEXT);
+CREATE INDEX IF NOT EXISTS journal_ts ON journal(ts);
 CREATE INDEX IF NOT EXISTS journal_kind ON journal(kind,ts);
 CREATE INDEX IF NOT EXISTS journal_version ON journal(version,kind,id);
 CREATE INDEX IF NOT EXISTS journal_decision ON journal(decision);
@@ -243,6 +245,34 @@ class Account:
         )
 
 
+def archive_journal(root, db, now):
+    # Archive verbose events before the account DB reaches its cap. Closed
+    # trades, policy changes, daily comparisons and exclusions remain queryable.
+    for _ in range(12):
+        block = db.execute(
+            """SELECT * FROM journal WHERE ts<? AND kind IN
+            ('decision','observation','executable','cancel','fill') ORDER BY ts,id LIMIT 1000""",
+            (now - 7 * DAY,),
+        ).fetchall()
+        if not block:
+            break
+        path = root / "decisions" / f"{block[0][0]}-{block[-1][0]}.jsonl.gz"
+        atomic(
+            path,
+            gzip.compress(
+                b"".join(
+                    (json.dumps(row, ensure_ascii=False) + "\n").encode()
+                    for row in block
+                ),
+                compresslevel=3,
+            ),
+        )
+        with db:
+            db.executemany("DELETE FROM journal WHERE id=?", [(r[0],) for r in block])
+        if len(block) < 1000:
+            break
+
+
 def write(root, body, events, trials, fills, signal, archive, cleanup):
     with closing(sqlite3.connect(root / "market_data.db", timeout=10)) as db, db:
         db.execute("INSERT OR REPLACE INTO adaptive_state VALUES(1,?)", (body,))
@@ -259,6 +289,9 @@ def write(root, body, events, trials, fills, signal, archive, cleanup):
             )
             db.execute("DELETE FROM fills WHERE entry<?", (cleanup - 365 * DAY,))
     atomic(root / "research" / "live.json", signal.encode())
+    if cleanup:
+        with closing(sqlite3.connect(root / "market_data.db", timeout=10)) as db:
+            archive_journal(root, db, cleanup)
 
 
 class League:
@@ -319,6 +352,7 @@ class League:
             for po in list(self.main.pending_orders):
                 self.bot.cancel(po)
         self.main.adaptive_policy = self.promoted
+        self.progress_at = 0
         self.regimes = old.get("regimes", {})
         self.status = old.get("status", {})
         self.days = old.get("days", [])
@@ -1068,6 +1102,17 @@ class League:
                     (self.signature,),
                 )
             ]
+        if path == "executions":
+            return [
+                dict(book=b, strategy=a, side=d, regime=r, n=n, net=net, wins=wins)
+                for b, a, d, r, n, net, wins in db.execute(
+                    """SELECT book,strategy,side,json_extract(body,'$.regime'),count(*),
+                    sum(json_extract(body,'$.net')),sum(json_extract(body,'$.net')>0)
+                    FROM journal WHERE version=? AND kind='closed' AND book IN ('main','control','candidate','research')
+                    AND json_extract(body,'$.run')=version GROUP BY 1,2,3,4 ORDER BY 6 DESC""",
+                    (self.version,),
+                )
+            ]
         if path == "decisions":
             return [
                 dict(
@@ -1086,7 +1131,11 @@ class League:
                 )
             ]
         info = self.lab.model_info
+        if not self.progress_at or self.now - self.progress_at > 60:
+            self.progress = learning.progress(db, self.signature, self.now)
+            self.progress_at = self.now
         return dict(
+            progress=self.progress,
             ml=info,
             next=info.get("checked", 0) + 7 * DAY,
             signature=self.signature,

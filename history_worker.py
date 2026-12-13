@@ -159,53 +159,56 @@ def main():
     if not anchor.exists():
         atomic(anchor, str(int(time.time() // DAY) * DAY).encode())
     end = int(anchor.read_text())
-    contracts = {}
-    extra = []
     for years in (1, 2):
         start = end - years * 365 * DAY
         target = end - (years - 1) * 365 * DAY
-        for symbols in (CORE, extra):
-            if not symbols:
-                continue
-            for s in symbols:
-                rows = get("instruments-info", s)
-                if not rows or int(rows[0]["launchTime"]) > start * 1000:
-                    continue
-                q = rows[0]["lotSizeFilter"]
-                contracts[s] = dict(
-                    tick=float(rows[0]["priceFilter"]["tickSize"]),
-                    min_qty=float(q["minOrderQty"]),
-                    qty_step=float(q["qtyStep"]),
-                    min_value=float(q.get("minNotionalValue", 5)),
-                )
-                atomic(
-                    ROOT / "contracts" / f"{s}-{end}.json", json.dumps(rows[0]).encode()
-                )
-            eligible = [s for s in symbols if s in contracts]
-            for t in range(start, target, 7 * DAY):
-                for s in eligible:
+        label = f"auto-{years}y"
+        if (ROOT / (label + ".json")).is_file():
+            continue
+        contracts = {}
+        for s in CORE:
+            contracts[s] = contract(s, start, end)
+        for t in range(start, target, 7 * DAY):
+            for s in CORE:
+                while not budget():
+                    time.sleep(300)
+                chunk(s, t, min(target, t + 7 * DAY))
+        run(CORE, start, end, contracts, label)
+    # Only use a fixed list and complete common periods for cross-symbol AUTO.
+    if not (ROOT / "auto-liquid.json").exists():
+        extra = [
+            s
+            for s in wait()["symbols"]
+            if s not in CORE and s.isalnum() and s.endswith("USDT")
+        ]
+        start = end - 365 * DAY
+        contracts = {s: contract(s, start, end) for s in CORE}
+        for s in extra:
+            try:
+                info = contract(s, start, end)
+                for t in range(start, end, 7 * DAY):
                     while not budget():
                         time.sleep(300)
-                    chunk(s, t, min(target, t + 7 * DAY))
-            if symbols is CORE:
-                if len(eligible) != 4:
-                    raise ValueError("Incomplete core")
-                run(CORE, start, end, contracts, f"auto-{years}y")
-        if years == 1:
-            extra = [
-                s
-                for s in wait()["symbols"]
-                if s not in CORE and s.isalnum() and s.endswith("USDT")
-            ]
-            for s in extra:
-                try:
-                    rows = get("instruments-info", s)
-                    if rows and int(rows[0]["launchTime"]) <= start * 1000:
-                        for t in range(start, end, 7 * DAY):
-                            chunk(s, t, min(end, t + 7 * DAY))
-                except (ValueError, OSError) as exc:
-                    print("skipped", s, str(exc))
-            extra = []
+                    chunk(s, t, min(end, t + 7 * DAY))
+                contracts[s] = info
+            except (ValueError, OSError) as exc:
+                print("skipped", s, str(exc))
+        if len(contracts) > len(CORE):
+            run(list(contracts), start, end, contracts, "auto-liquid")
+
+
+def contract(s, start, end):
+    rows = get("instruments-info", s)
+    if not rows or int(rows[0]["launchTime"]) > start * 1000:
+        raise ValueError("Missing or short contract history")
+    q = rows[0]["lotSizeFilter"]
+    atomic(ROOT / "contracts" / f"{s}-{end}.json", json.dumps(rows[0]).encode())
+    return dict(
+        tick=float(rows[0]["priceFilter"]["tickSize"]),
+        min_qty=float(q["minOrderQty"]),
+        qty_step=float(q["qtyStep"]),
+        min_value=float(q.get("minNotionalValue", 5)),
+    )
 
 
 if __name__ == "__main__":
