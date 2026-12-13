@@ -1,0 +1,5 @@
+*
+!*.py
+!requirements.txt
+!web_ui.html
+test_*.py

@@ -1,4 +1,13 @@
-```
 __pycache__/
-*.pyc
-```
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.db
+*.db-*
+*.log
+config_override.json
+data/
+.env
+.env.*
+*.tar.gz

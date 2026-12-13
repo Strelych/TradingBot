@@ -1,10 +1,11 @@
 # view_db.py - Просмотр собранного датасета в реальном времени
+from runtime import DATA
 import sqlite3
 import time
 from datetime import datetime
 
 def watch_db():
-    conn = sqlite3.connect("market_data.db")
+    conn = sqlite3.connect(DATA / "market_data.db")
     cursor = conn.cursor()
     
     print("👀 Наблюдение за датасетом (обновление каждые 1 сек). Нажми Ctrl+C для выхода.\n")

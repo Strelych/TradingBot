@@ -1,12 +1,13 @@
 # test_strategy_grouping.py - юнит-тест для PR1 (TASK_FIX_TRADE)
 import sqlite3
-import sys
-sys.path.insert(0, '/workspace')
+import time
 import analyzer
 
 def test_strategy_grouping():
     """Проверка: strategy_scores ключи ⊆ {WALL,TREND,SWING,GRID,BREAKOUT}"""
-    db = sqlite3.connect('/workspace/market_data.db')
+    db = sqlite3.connect(":memory:")
+    db.execute("""CREATE TABLE trades(id INTEGER PRIMARY KEY, timestamp,symbol,side,entry_price,exit_price,qty,pnl,exit_reason,status,gross_pnl,strategy,mfe,mae,exit_timestamp)""")
+    start=time.time()-1200
     
     # Создадим тестовые данные если их нет
     cur = db.cursor()
@@ -24,7 +25,7 @@ def test_strategy_grouping():
         ]
         for d in test_data:
             cur.execute('INSERT INTO trades(timestamp,symbol,side,entry_price,exit_price,qty,pnl,exit_reason,status,gross_pnl,strategy,mfe,mae,exit_timestamp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (d[5], 'AKEUSDT', d[3], 100, 101, 1, d[0], d[2], 'closed', d[1], d[8], d[6], d[7], d[4]))
+                (start+d[5], 'AKEUSDT', d[3], 100, 101, 1, d[0], d[2], 'closed', d[1], d[8], d[6], d[7], start+d[4]))
         db.commit()
     
     rows = analyzer.get_rows(db, 'AKEUSDT', 240)
@@ -39,7 +40,8 @@ def test_strategy_grouping():
     assert 'INVALID_STRAT' not in scores, f"FAIL: INVALID_STRAT отфильтрован whitelist"
     
     print(f"✅ grouping OK: keys={sorted(scores.keys())}")
-    return True
+    assert set(scores)==VALID
+    db.close()
 
 if __name__ == "__main__":
     test_strategy_grouping()
