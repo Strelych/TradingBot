@@ -58,3 +58,26 @@ def test_queue(tmp_path):
     svc.level = 95
     svc.offer([], (), [])
     assert svc.dropped == 8
+
+
+def test_preserve_old_market_until_aggregated(tmp_path, monkeypatch):
+    import os
+
+    svc = storage.Store(tmp_path)
+    for category in ("market", "orderbook", "ml", "backups"):
+        d = tmp_path / category
+        d.mkdir()
+        (d / "file.parquet").write_bytes(b"old")
+        os.utime(d / "file.parquet", (1, 1))
+    (tmp_path / "ml" / "model.cbm").write_bytes(b"protected")
+    victims = dict(svc.files(time.time()))
+    assert tmp_path / "market" / "file.parquet" not in victims
+    assert tmp_path / "backups" / "file.parquet" not in victims
+    assert tmp_path / "ml" / "model.cbm" not in victims
+    assert tmp_path / "orderbook" / "file.parquet" in victims
+    (tmp_path / "market" / "file.aggregated").touch()
+    assert tmp_path / "market" / "file.parquet" in dict(svc.files(time.time()))
+    monkeypatch.setitem(storage.BUDGET, "orderbook", 1e-9)
+    svc.files(time.time())
+    svc.measure()
+    assert "orderbook" in svc.capped and not svc.heavy

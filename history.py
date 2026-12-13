@@ -67,6 +67,8 @@ def pack(root, symbol, source, start, end):
 
 
 def ingest(root, symbol, start, end):
+    if not re.fullmatch("[A-Z0-9]{2,30}USDT", symbol) or start >= end:
+        raise ValueError("Invalid contract or interval")
     store = Store(root)
     while start < end:
         stop = min(end, start + timedelta(days=7))

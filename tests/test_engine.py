@@ -192,3 +192,79 @@ def test_trend_needs_completed_channel(account):
     assert not list(signals("TREND", bot.CONFIG, 99.99, 100.01, frame, 0.6, 6, []))
     result = analyzer.halves([(-1, 0, "STOP_LOSS", "Buy", 100, 90, 0, 0, "TREND")] * 12)
     assert all(half["net_per_trade"] == -1 for half in result)
+
+
+def test_manual_does_not_bypass_gate(account):
+    import market, research
+    from types import SimpleNamespace
+
+    account.market = market.Market(bot.DATA, SimpleNamespace(level=0, heavy=True))
+    account.lab = research.Lab(account.db_conn, account.market)
+    bot.CONFIG["strategy"] = "TREND"
+    assert place(Signal("Buy", 100.01, 99, 102, "test", market=True))
+    assert not account.open_positions
+    assert bot.paper_engine.balance == 500
+
+
+def test_drawdown_latch_saved_and_stop_still_works(account):
+    assert not place(Signal("Buy", 100.01, 99, 102, "test", market=True))
+    account.guard["peak"] = 700
+    account.orderbooks["BTCUSDT"] = dict(bids={98: 1}, asks={98.01: 1})
+    bot.tick(time.time())
+    assert not account.open_positions
+    st = restart()
+    assert st.guard["halted"]
+    with pytest.raises(HTTPException):
+        asyncio.run(bot.api_start())
+
+
+@pytest.mark.parametrize(
+    "side,trend,level,regime",
+    [("Buy", "BULLISH", 99.5, "bull"), ("Sell", "BEARISH", 100.5, "bear")],
+)
+def test_admitted_direction_can_trade_and_exit_under_disk_pressure(
+    account, side, trend, level, regime
+):
+    import market, research, storage
+
+    now = time.time()
+    s = "BTCUSDT"
+    account.start_time = now
+    account.store = storage.Store(bot.DATA)
+    account.store.heavy = True
+    account.store.level = 0
+    account.market = market.Market(bot.DATA, account.store)
+    account.market.universe = dict(
+        day=int(now // 86400) * 86400, verified=True, symbols=[s]
+    )
+    account.market.metrics[s] = dict(ts=now)
+    account.lab = lab = research.Lab(account.db_conn, account.market)
+    lab.checked = now
+    lab.approved["TREND", side] = True
+    lab.samples["TREND", side, regime].extend([(s, 12, 1.0)] * 150)
+    frame = account.frames[s]
+    frame.update(channel=(side, level), trend=trend, mtf={"5": trend, "15": trend})
+    frame["reg"].update(adx=35, slope=0.01 if side == "Buy" else -0.01, percentile=0.7)
+    bot.tick(now)
+    assert account.open_positions[s]["side"] == side
+    assert account.open_positions[s]["meta"]["risk"] <= 3.75
+    account.store.level = 95
+    account.store.heavy = False
+    px = 95 if side == "Buy" else 105
+    account.orderbooks[s] = dict(bids={px: 1}, asks={px + 0.01: 1})
+    bot.tick(now + 1)
+    assert not account.open_positions
+    assert account.stats["total_pnl"] < 0
+
+
+def test_partial_limit_releases_unused_reserve(account):
+    order = bot.paper_engine.place_limit_order("BTCUSDT", "Buy", 1, 100, 2)
+    po = bot.PendingOrder(
+        1, "BTCUSDT", "Buy", 100, 1, "test", **order, sl=99, tp=102, strategy="SWING"
+    )
+    po.meta = {"risk": 1.5}
+    levels = {"asks": {99.98: 0.25, 99.99: 0.25, 100.01: 10}}
+    assert bot.limit_fill(po, levels, account.frames["BTCUSDT"]["info"])
+    assert po.qty == 0.5 and po.meta["risk"] == 0.75
+    assert bot.paper_engine.balance == pytest.approx(500 - po.margin - po.commission)
+    assert not bot.limit_fill(po, levels, account.frames["BTCUSDT"]["info"])

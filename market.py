@@ -27,7 +27,7 @@ async def scan(get, now):
         for it in page["list"]:
             if (
                 it["status"] == "Trading"
-                and not it.get("symbolType")
+                and it.get("symbolType", "") in ("", "innovation")
                 and it["contractType"] == "LinearPerpetual"
                 and it["settleCoin"] == "USDT"
                 and int(it["launchTime"]) <= (day - 90 * DAY) * 1000
@@ -83,6 +83,10 @@ class Market:
         self.errors = {}
 
     def record(self, symbol, kind, now, row, interval):
+        if ("orderbook" if kind in ("orderbook", "ticks") else "market") in getattr(
+            self.store, "capped", []
+        ):
+            return
         key = (symbol, kind)
         if self.store.level >= 90 or now - self.sampled.get(key, 0) < interval * (
             6 if self.store.level >= 80 else 1
@@ -128,15 +132,16 @@ class Market:
                     self.dropped += len(batch)
                     self.errors["write"] = str(err)
 
-    async def schedule(self, get, apply, symbols):
+    async def schedule(self, get, apply):
         while True:
             now = time.time()
             day = int(now // DAY) * DAY
             path = self.root / "universe" / f"{day}.json"
             try:
                 if self.universe.get("day") != day or not self.universe.get("verified"):
-                    if path.exists():
-                        self.universe = json.loads(path.read_text())
+                    self.universe = (
+                        json.loads(path.read_text()) if path.exists() else {}
+                    )
                     if not self.universe.get("verified") and self.store.heavy:
                         self.universe = await scan(get, now)
                         atomic(path, json.dumps(self.universe).encode())
@@ -157,6 +162,7 @@ class Market:
         while True:
             try:
                 quotes = {r["symbol"]: r for r in (await get("tickers"))["list"]}
+                self.errors.pop("poll", None)
                 for s in sorted(set(symbols()) | {"ETHUSDT", "BTCUSDT"}):
                     try:
                         q = quotes[s]
@@ -182,6 +188,8 @@ class Market:
                             )
                         )["list"]
                         oi = sorted(oi, key=lambda r: int(r["timestamp"]))
+                        if len(oi) < 2 or now - int(oi[-1]["timestamp"]) / 1000 > 900:
+                            raise ValueError("stale open interest")
                         change = (
                             float(oi[-1]["openInterest"]) / float(oi[0]["openInterest"])
                             - 1

@@ -23,6 +23,7 @@ import market
 import risk
 import research
 import learning
+import validation
 import storage
 import adapter
 import analyzer
@@ -31,7 +32,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.6-paper"
+VERSION = "v14.7-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -514,7 +515,13 @@ async def get_klines(symbol, interval, limit):
         return []
     kl = list(reversed(data["result"]["list"]))
     # The breakout detector needs the current forming bar as a sentinel.
-    if not kl or not 0 <= time.time() - float(kl[-1][0]) / 1000 < int(interval) * 60:
+    if (
+        not kl
+        or not 0 <= time.time() - float(kl[-1][0]) / 1000 < int(interval) * 60
+        or any(
+            int(a[0]) + int(interval) * 60000 != int(b[0]) for a, b in zip(kl, kl[1:])
+        )
+    ):
         rest_fail(f"stale candle {symbol} {interval}")
         return []
     return kl
@@ -645,7 +652,8 @@ async def refresh_symbol(symbol):
     if not info:
         return
     bars = await asyncio.gather(*(get_klines(symbol, tf, limit) for tf in periods))
-    publish_frame(symbol, info, dict(zip(periods, bars)))
+    if all(len(group) >= 50 for group in bars):
+        publish_frame(symbol, info, dict(zip(periods, bars)))
 
 
 async def refresh_frames():
@@ -937,6 +945,15 @@ async def apply_symbols(changes, automatic=False):
         wall_tracker.walls.setdefault(x, {})
         logger.info(f"➕ Пара добавлена: {x}")
     for x in old - new:
+        if hasattr(state, "lab"):
+            state.lab.retire(x)
+            for cache in [
+                state.market.flow,
+                state.market.metrics,
+                state.market.returns,
+                state.market.errors,
+            ]:
+                cache.pop(x, None)
         for d in (
             state.orderbooks,
             state.last_prices,
@@ -971,6 +988,12 @@ config_api.symbols_hook = apply_symbols
 
 
 def settings_changed():
+    if hasattr(state, "lab"):
+        state.lab.signature = validation.signature(CONFIG, not state.auto_pairs)
+        state.lab.approved.clear()
+        state.lab.reports = []
+        state.lab.ranks.clear()
+        state.lab.last.clear()
     adapter.adapter.invalidate()
     for po in list(state.pending_orders):
         cancel(po)
@@ -1204,6 +1227,9 @@ async def lifespan(app):
         state.auto_pairs = os.getenv("BOT_UNIVERSE", "auto") == "auto"
         state.market = market.Market(DATA, state.store)
         state.lab = research.Lab(state.db_conn, state.market)
+        state.lab.signature = validation.signature(CONFIG, not state.auto_pairs)
+        if not state.auto_pairs:
+            state.market.manual = True
         await rotate_pairs(CONFIG["symbols"])
         feeds = [
             bybit_ws_handler(),
@@ -1211,11 +1237,10 @@ async def lifespan(app):
             state.market.poll(public, lambda: CONFIG["symbols"]),
             state.market.writer(),
             learning.run(state.lab),
+            validation.run(state.lab, CONFIG),
         ]
         if state.auto_pairs:
-            feeds.append(
-                state.market.schedule(public, rotate_pairs, lambda: CONFIG["symbols"])
-            )
+            feeds.append(state.market.schedule(public, rotate_pairs))
     else:
         feeds = [demo_feed()]
     tasks = [
@@ -1276,7 +1301,7 @@ async def web_ui_route():
 
 @app.post("/api/trading/start")
 async def api_start():
-    if (DATA / "restore.json").exists():
+    if getattr(state, "restoring", False) or (DATA / "restore.json").exists():
         raise HTTPException(409, "Нужен перезапуск")
     if state.guard.get("halted"):
         raise HTTPException(409, "Нужно подтвердить сброс стопа просадки")
@@ -1344,6 +1369,8 @@ async def api_cancel(oid: int):
 async def api_reset():
     if state.open_positions:
         raise HTTPException(409, "Закройте позиции")
+    if getattr(state, "restoring", False):
+        raise HTTPException(409, "Нужен перезапуск")
     await api_stop()
     storage.archive(state.db_conn, time.time() + 1)
     with state.db_conn:
@@ -1628,12 +1655,20 @@ def roll_day(now):
 
 
 def block_reason(symbol, now, spread, frame, active, fee=0):
+    if (
+        hasattr(state, "lab")
+        and get_param(symbol, "strategy") == "AUTO"
+        and not CONFIG["adaptive_enabled"]
+    ):
+        return "автоматический выбор выключен"
     if state.guard.get("stale"):
         return "нет оценки открытой позиции"
     if state.guard.get("halted") or state.guard.get("daily"):
         return "стоп по просадке или дневному убытку"
     if getattr(state, "store", None) and state.store.level >= 90:
         return "недостаточно места"
+    if hasattr(state, "lab") and not state.store.heavy:
+        return "временная пауза проверки данных"
     if (
         hasattr(state, "lab")
         and state.lab.winner(symbol, now).get("strategy") != active
@@ -1698,6 +1733,44 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         ):
             return "волатильность вне диапазона"
     return None
+
+
+def limit_fill(po, book, info):
+    """Allocate visible volume once per tick and release any unfilled reserve."""
+    buy = po.side == "Buy"
+    levels = book["asks" if buy else "bids"]
+    prices = [
+        px
+        for px in sorted(levels, reverse=not buy)
+        if (px <= po.price if buy else px >= po.price)
+    ]
+    available = sum(levels[price] for price in prices)
+    if available < po.qty:
+        qty = round_qty(available, info)
+        if (
+            qty <= 0
+            or qty < info["min_qty"]
+            or qty * po.price < info.get("min_value", 0)
+        ):
+            return False
+        fraction = qty / po.qty
+        paper_engine.cancel_order(
+            po.margin * (1 - fraction), po.commission * (1 - fraction)
+        )
+        po.meta["requested_qty"] = po.qty
+        po.meta["risk"] *= fraction
+        po.qty = qty
+        po.margin *= fraction
+        po.commission *= fraction
+        po.notional *= fraction
+    remaining = po.qty
+    for px in prices:
+        take = min(remaining, levels[px])
+        levels[px] -= take
+        remaining -= take
+        if remaining <= 0:
+            break
+    return True
 
 
 def fill(po, now, frame):
@@ -1804,6 +1877,8 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     rm = eff_risk_mult(symbol, active)
     if active == "SWING":
         rm *= CONFIG["swing_risk_mult"]
+    if hasattr(state, "lab") and get_param(symbol, "adapter_mode") == "tight":
+        rm *= 0.5
     qty = compute_size(symbol, entry, abs(entry - sl), rm)
     if sig.level:
         qty /= CONFIG["grid_levels"]
@@ -1812,6 +1887,9 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
             + [p.qty for p in state.pending_orders if p.symbol == symbol]
             + [p["qty"] for p in state.open_positions.values() if p["symbol"] == symbol]
         )
+    if sig.market and hasattr(state, "market"):
+        levels = state.orderbooks[symbol]["asks" if long else "bids"]
+        qty = min(qty, levels[ask if long else bid])
     if "available" in frame:
         qty = min(qty, frame["available"])
     equity = state.guard.get(
@@ -1940,7 +2018,7 @@ def manage_position(pos, px, atr, now):
     grace = now - pos["timestamp"] < get_param(symbol, "grace_seconds")
     slip = CONFIG["slippage_bps"] / 10000
     rate = CONFIG["commission_taker"]
-    entry_fee = pos["entry_commission"] / qty
+    entry_fee = (pos["entry_commission"] + pos.get("meta", {}).get("funding", 0)) / qty
     if side == "Buy":
         bep = (entry + entry_fee) / ((1 - slip) * (1 - rate))
     else:
@@ -2049,6 +2127,7 @@ def process_tick(symbol, now):
         active = active_strategy(symbol)
         result["strat_active"] = active
     reason = block_reason(symbol, now, spread, frame, active)
+    remaining = None
     for po in list(state.pending_orders):
         if po.symbol != symbol:
             continue
@@ -2056,6 +2135,10 @@ def process_tick(symbol, now):
         if (
             reason
             or po.strategy != active
+            or (
+                hasattr(state, "lab")
+                and state.lab.winner(symbol, now).get("side") != po.side
+            )
             or now - po.created_at >= timeout
             or get_param(symbol, "allowed_side") not in ("BOTH", po.side)
             or block_reason(symbol, now, spread, frame, active, po.commission)
@@ -2070,6 +2153,12 @@ def process_tick(symbol, now):
         ):
             cancel(po)
         elif ask <= po.price if po.side == "Buy" else bid >= po.price:
+            if hasattr(state, "market"):
+                if remaining is None:
+                    remaining = {side: dict(levels) for side, levels in book.items()}
+                if not limit_fill(po, remaining, frame["info"]):
+                    cancel(po)
+                    continue
             state.pending_orders.remove(po)
             fill(po, now, frame)
             result["signal"] = po.side.upper()
@@ -2159,6 +2248,9 @@ def market_health(now):
     return dict(
         feed=FEED,
         paper=True,
+        eligible=sum(state.lab.approved.values()) if hasattr(state, "lab") else None,
+        shadow=len(state.lab.open) if hasattr(state, "lab") else None,
+        risk_halt=bool(state.guard.get("daily") or state.guard.get("halted")),
         ws_connected=state.ws_connected,
         fresh=sum(fresh_book(s, now) for s in CONFIG["symbols"]),
         symbols=len(CONFIG["symbols"]),
@@ -2175,6 +2267,18 @@ def market_health(now):
     )
 
 
+def heartbeat(now):
+    h = market_health(now)
+    ready = h["ws_connected"] and h["fresh"] == h["frames"] == h["symbols"]
+    if getattr(state, "auto_pairs", False):
+        ready = (
+            ready
+            and state.market.universe.get("verified", False)
+            and state.market.universe.get("day") == int(now // 86400) * 86400
+        )
+    return (int(now // 60) * 60, int(ready), state.loop_errors)
+
+
 def exposures():
     return [
         (p["symbol"], p.get("meta", {}).get("risk", p["margin_used"]), p["margin_used"])
@@ -2189,8 +2293,22 @@ def guard_account(now):
     if hasattr(state, "market"):
         for p in state.open_positions.values():
             risk.charge(p, state.market.metrics.get(p["symbol"]), now)
+    before = state.guard.get("halted") or state.guard.get("daily")
     risk.mark(state.stats, quote_positions(now), state.guard)
-    if state.guard.get("halted") or state.guard.get("daily"):
+    if (
+        hasattr(state, "lab")
+        and not before
+        and (state.guard.get("halted") or state.guard.get("daily"))
+    ):
+        with state.db_conn:
+            state.db_conn.execute(
+                "INSERT INTO violations VALUES(?,?)", (now, "drawdown")
+            )
+    if (
+        state.guard.get("halted")
+        or state.guard.get("daily")
+        or state.guard.get("stale")
+    ):
         for po in list(state.pending_orders):
             cancel(po)
 
@@ -2237,6 +2355,7 @@ def tick(now):
                     for s, b in state.last_book.items()
                     if b.get("signal") != "HOLD"
                 ],
+                heartbeat(now),
             )
         state.last_snapshot = now
 
@@ -2343,7 +2462,13 @@ async def get_version():
 
 @app.get("/api/trades")
 async def get_trades(limit: int = 1000, before: int = 2**63 - 1):
-    return storage.history(state.db_conn, min(5000, max(1, limit)), before)
+    def read_page():
+        from contextlib import closing
+
+        with closing(sqlite3.connect(DATA / "market_data.db")) as db:
+            return storage.history(db, min(5000, max(1, limit)), before)
+
+    return await asyncio.to_thread(read_page)
 
 
 @app.get("/api/storage/status")
@@ -2392,7 +2517,10 @@ async def create_backup():
         with state.store.lock:
             return state.store.create_backup()
 
-    return dict(ok=True, name=await asyncio.to_thread(run))
+    try:
+        return dict(ok=True, name=await asyncio.to_thread(run))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, "Проверьте свободное место и лимит копий") from exc
 
 
 @app.post("/api/backups/restore/{name}")
@@ -2408,7 +2536,14 @@ async def restore(name: str):
             state.store.create_backup()
             storage.atomic(DATA / "restore.json", json.dumps(dict(name=name)).encode())
 
-    await asyncio.to_thread(stage)
+    if getattr(state, "restoring", False):
+        raise HTTPException(409, "Уже запланировано восстановление")
+    state.restoring = True
+    try:
+        await asyncio.to_thread(stage)
+    except (ValueError, OSError) as exc:
+        state.restoring = False
+        raise HTTPException(409, "Не удалось проверить или записать копию") from exc
     return dict(ok=True, restart_required=True)
 
 
@@ -2477,6 +2612,7 @@ async def research_report():
             if rows
         ],
         tests=getattr(lab, "reports", []),
+        monitoring=validation.monitoring(state.db_conn, time.time(), 7),
         status="наблюдение" if not any(lab.approved.values()) else "есть допуск",
     )
 

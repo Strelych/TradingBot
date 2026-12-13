@@ -70,7 +70,17 @@ def plan(
     ):
         return {}
     used = sum(r for s, r, m in exposures)
-    cluster = sum(r for s, r, m in exposures if correlated(s, symbol, returns))
+    members = {symbol}
+    for _ in exposures:
+        connected = {
+            s
+            for s, _, _ in exposures
+            if any(correlated(s, a, returns) for a in members)
+        }
+        if connected <= members:
+            break
+        members.update(connected)
+    cluster = sum(r for s, r, m in exposures if s in members)
     available = min(
         equity * min(0.0075, fraction), equity * 0.02 - used, equity * 0.01 - cluster
     )

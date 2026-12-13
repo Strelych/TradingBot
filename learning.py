@@ -74,6 +74,11 @@ def train(root, now):
     folder.mkdir(exist_ok=True)
     split = now - 30 * DAY
     with closing(sqlite3.connect(root / "market_data.db")) as db:
+        # Exclude sealed 90-day intervals from training and challenger selection.
+        seals = [
+            json.loads(r[0])["start"]
+            for r in db.execute("SELECT state FROM qualification")
+        ]
         records = db.execute(
             """SELECT entry,exit,features,net_r,stop,mae FROM trials
            WHERE valid=1 AND entry>=? AND exit<? AND features IS NOT NULL ORDER BY exit DESC LIMIT 100000""",
@@ -83,6 +88,7 @@ def train(root, now):
     rows = [
         (t, e, vector(json.loads(x)), [r, float(r > 0), float(stop), abs(mae)])
         for t, e, x, r, stop, mae in reversed(records)
+        if not any(t < start + 90 * DAY and e >= start for start in seals)
     ]
     fit = [r for r in rows if r[1] < split]
     test = [r for r in rows if r[0] >= split]

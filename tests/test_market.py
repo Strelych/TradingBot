@@ -45,6 +45,9 @@ def test_pack(tmp_path):
     path.write_text(header + "".join(bars))
     history.pack(tmp_path, "BTCUSDT", path, start, end)
     assert len(list(tmp_path.rglob("*.parquet"))) == 6
+    from portfolio import packed
+
+    assert len(list(packed(tmp_path / "market" / "BTCUSDT"))) == 1440
     daily = next(tmp_path.glob("hourly/*/1440/*.parquet"))
     assert duckdb.read_parquet(str(daily)).fetchall() == [
         (int(start.timestamp()), 2, 3, 1, 2, 5760)
@@ -61,3 +64,29 @@ def test_synchronized():
         list(synchronized({"a": [[0], [60]], "b": [[0]]}))
     with pytest.raises(ValueError):
         list(synchronized({"a": [[0]], "b": [[60]]}))
+
+
+def test_next_day_rescans(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    class Done(Exception):
+        pass
+
+    today = int(market.time.time() // 86400) * 86400
+    m = market.Market(tmp_path, SimpleNamespace(heavy=True))
+    m.universe = dict(day=today - 86400, verified=True, symbols=["A"])
+
+    async def scan(get, now):
+        return dict(day=today, verified=True, symbols=["B"])
+
+    async def apply(symbols):
+        assert symbols == ["B"]
+
+    async def sleep(value):
+        raise Done
+
+    monkeypatch.setattr(market, "scan", scan)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(Done):
+        asyncio.run(m.schedule(None, apply))
+    assert m.universe["day"] == today and m.universe["symbols"] == ["B"]

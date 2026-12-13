@@ -14,7 +14,7 @@ def test_training(tmp_path):
         win = i % 2
         x = dict(strategy="TREND", direction=2 * win - 1)
         db.execute(
-            "INSERT INTO trials VALUES(NULL,'BTC','TREND','Buy','bull',?,?,?,?,?,?,?, ?,1)",
+            "INSERT INTO trials VALUES(NULL,'BTC','TREND','Buy','bull',?,?,?,?,?,?,?, ?,1,0,'test')",
             (end - 10, end, 2 * win - 1, 0.1, 1 - win, 0.02, -0.01, json.dumps(x)),
         )
     db.commit()

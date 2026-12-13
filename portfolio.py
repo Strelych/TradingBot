@@ -18,6 +18,25 @@ def synchronized(series):
         yield dict(zip(series, group))
 
 
+def packed(folder):
+    """Stream ordered minute chunks while detecting gaps or conflicting duplicates."""
+    import duckdb
+
+    previous = None
+    with duckdb.connect(config={"threads": 1, "memory_limit": "128MB"}) as db:
+        for path in sorted((folder / "1").glob("*.parquet")):
+            if not path.with_suffix(".aggregated").exists():
+                continue
+            rows = db.execute(
+                "SELECT ts,o,h,l,c,v FROM read_parquet(?) ORDER BY ts", [str(path)]
+            ).fetchall()
+            for row in rows:
+                if previous is not None and row[0] - previous != 60:
+                    raise ValueError(f"Gap or overlapping imports at {row[0]}")
+                previous = row[0]
+                yield list(row)
+
+
 def replay(bot, series, strategy):
     cfg = bot.CONFIG
     cfg.update(symbols=list(series), strategy=strategy, pair_overrides={})
@@ -114,7 +133,12 @@ if __name__ == "__main__":
 
         logging.disable(logging.INFO)
         streams = {
-            path.stem: candles(stack.enter_context(path.open())) for path in args.files
+            path.stem: (
+                packed(path)
+                if path.is_dir()
+                else candles(stack.enter_context(path.open()))
+            )
+            for path in args.files
         }
         if len(streams) != len(args.files):
             p.error("Duplicate symbol")

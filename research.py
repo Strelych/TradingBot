@@ -101,9 +101,15 @@ def schema(db):
         regime TEXT,entry REAL,exit REAL,net_r REAL,cost_r REAL,stop INTEGER,mfe REAL,mae REAL,
         features TEXT,valid INTEGER);
     CREATE INDEX IF NOT EXISTS trials_exit ON trials(exit);
+    CREATE TABLE IF NOT EXISTS qualification(strategy TEXT,side TEXT,signature TEXT,state TEXT,PRIMARY KEY(strategy,side,signature));
+    CREATE TABLE IF NOT EXISTS violations(ts REAL,reason TEXT);
     CREATE TABLE IF NOT EXISTS models_pinned(name TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS shadow(key TEXT PRIMARY KEY,body TEXT);
     """)
+    names = {r[1] for r in db.execute("PRAGMA table_info(trials)")}
+    for name, kind in (("candidate", "INTEGER"), ("signature", "TEXT")):
+        if name not in names:
+            db.execute(f"ALTER TABLE trials ADD COLUMN {name} {kind}")
 
 
 class Lab:
@@ -113,6 +119,8 @@ class Lab:
         self.market = market
         self.ranks = {}
         self.last = {}
+        self.signature = ""
+        self.checked = 0
         self.approved = {}
         self.model = None
         self.model_info = {}
@@ -125,12 +133,25 @@ class Lab:
         ):
             self.samples[a, d, r].append((s, int(t // 3600) % 24, value))
 
+    def retire(self, symbol):
+        self.ranks.pop(symbol, None)
+        self.last.pop(symbol, None)
+        with self.db:
+            for key, p in list(self.open.items()):
+                if p["symbol"] == symbol:
+                    self.db.execute("DELETE FROM shadow WHERE key=?", (key,))
+                    del self.open[key]
+
     def resolve(self, s, now, bid, ask, frame, manage, cfg):
         for key, p in list(self.open.items()):
             if p["symbol"] != s:
                 continue
             long = p["side"] == "Buy"
-            if now - p["seen"] > 10:
+            if (
+                now - p["seen"] > 10
+                or now - self.market.metrics.get(s, {}).get("ts", 0) > 180
+                or p.get("signature") != self.signature
+            ):
                 p["valid"] = False
             p["seen"] = now
             if p["pending"]:
@@ -162,7 +183,7 @@ class Lab:
             a, d, reg, t = p["strategy"], p["side"], p["regime"], p["timestamp"]
             with self.db:
                 self.db.execute(
-                    "INSERT INTO trials VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO trials VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         s,
                         a,
@@ -177,6 +198,8 @@ class Lab:
                         p["mae"],
                         json.dumps(p["features"]),
                         int(p["valid"]),
+                        int(p.get("candidate", False)),
+                        p.get("signature", ""),
                     ),
                 )
                 self.db.execute("DELETE FROM shadow WHERE key=?", (key,))
@@ -187,7 +210,9 @@ class Lab:
     def observe(
         self, s, now, frame, bid, ask, imb, counter, walls, cfg, manage, manual
     ):
-        if self.market.store.level >= 90:
+        if self.market.store.level >= 90 or "account" in getattr(
+            self.market.store, "capped", []
+        ):
             return
         self.resolve(s, now, bid, ask, frame, manage, cfg)
         if now - self.last.get(s, 0) < 5:
@@ -252,13 +277,23 @@ class Lab:
                     permitted=permitted,
                 )
                 metrics = estimate(self.samples[a, sig.side, reg], s, hour)
-                eligible = (
+                candidate = (
                     permitted
-                    and manual in ("AUTO", a)
-                    and (manual != "AUTO" or a != "BREAKOUT" or cfg["auto_breakout"])
                     and reg not in UNSAFE
                     and metrics["n"] >= 100
                     and metrics["lower"] > 0
+                    and sign * (sig.tp - entry) > cost
+                    and (
+                        a == "GRID"
+                        or sign * (sig.tp - entry) - cost
+                        >= risk * cfg["min_reward_risk"]
+                    )
+                )
+                eligible = (
+                    candidate
+                    and now - self.checked < 7200
+                    and manual in ("AUTO", a)
+                    and (manual != "AUTO" or a != "BREAKOUT" or cfg["auto_breakout"])
                     and self.approved.get((a, sig.side), False)
                 )
                 ranks.append(
@@ -277,9 +312,14 @@ class Lab:
                 u = m.universe
                 valid = bool(
                     x["fresh"]
-                    and u.get("verified")
-                    and u["day"] == int(now // 86400) * 86400
-                    and s in u["symbols"]
+                    and (
+                        getattr(m, "manual", False)
+                        or (
+                            u.get("verified")
+                            and u["day"] == int(now // 86400) * 86400
+                            and s in u["symbols"]
+                        )
+                    )
                 )
                 p = dict(
                     symbol=s,
@@ -296,6 +336,8 @@ class Lab:
                     time_stop=horizon,
                     seen=now,
                     valid=valid,
+                    signature=self.signature,
+                    candidate=candidate,
                     regime=reg,
                     features=vector,
                     risk=risk,
@@ -326,6 +368,8 @@ class Lab:
         row = self.ranks.get(s, {})
         if now - row.get("ts", 0) <= 10:
             for choice in row.get("candidates", []):
-                if choice["eligible"]:
+                if choice["eligible"] and self.approved.get(
+                    (choice["strategy"], choice["side"])
+                ):
                     return choice
         return {}

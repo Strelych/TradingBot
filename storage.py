@@ -13,7 +13,6 @@ import zlib
 from collections import deque
 from contextlib import closing
 from datetime import datetime, timezone
-from pathlib import Path
 
 DAY = 86400
 GB = 10**9
@@ -88,6 +87,7 @@ def schema(db):
     CREATE TABLE IF NOT EXISTS equity(ts INTEGER PRIMARY KEY,value REAL,drawdown REAL);
     CREATE TABLE IF NOT EXISTS decisions(ts REAL,symbol TEXT,body TEXT);
     CREATE INDEX IF NOT EXISTS decision_ts ON decisions(ts);
+    CREATE TABLE IF NOT EXISTS heartbeat(ts INTEGER PRIMARY KEY,ready INTEGER,errors INTEGER);
     CREATE TABLE IF NOT EXISTS versions_pinned(version INTEGER PRIMARY KEY);
     """)
 
@@ -234,6 +234,8 @@ def list_backups(root):
 
 
 def rotate(root):
+    request = root / "restore.json"
+    protected = json.loads(request.read_text())["name"] if request.exists() else None
     days = set()
     weeks = set()
     for name in list_backups(root):
@@ -243,7 +245,7 @@ def rotate(root):
             days.add(dt)
         elif week not in weeks and len(weeks) < 4:
             weeks.add(week)
-        else:
+        elif name != protected:
             shutil.rmtree(root / "backups" / name)
 
 
@@ -280,6 +282,7 @@ class Store:
         self.heavy = True
         self.last = {}
         self.sizes = {}
+        self.capped = []
         self.last_cleanup = 0
         self.last_error = ""
         self.measure()
@@ -290,7 +293,7 @@ class Store:
         self.level = pressure(percent, disk.free)
         if self.level >= 85:
             self.heavy = False
-        elif self.level < 80:
+        elif self.level < 80 and not self.capped and sum(self.sizes.values()) < 60 * GB:
             self.heavy = True
         self.last.update(
             percent=round(percent, 2), free=disk.free, used=disk.used, total=disk.total
@@ -304,23 +307,24 @@ class Store:
             heavy=self.heavy,
             sizes=self.sizes,
             budget_gb=BUDGET,
+            capped=self.capped,
             dropped=self.dropped,
             last_cleanup=self.last_cleanup,
             next_check=self.last.get("checked", 0) + 300,
             error=self.last_error,
         )
 
-    def offer(self, rows, equity, decisions):
-        if self.level >= 90:
+    def offer(self, rows, equity, decisions, pulse=None):
+        if self.level >= 90 or "account" in self.capped:
             return
         if len(self.pending) == self.pending.maxlen:
             self.dropped += 1
-        self.pending.append((rows, equity, decisions))
+        self.pending.append((rows, equity, decisions, pulse))
 
     def flush(self):
         with closing(sqlite3.connect(self.root / "market_data.db")) as db:
             while self.pending:
-                rows, equity, decisions = self.pending.popleft()
+                rows, equity, decisions, pulse = self.pending.popleft()
                 with db:
                     db.executemany(
                         "INSERT INTO market_snapshots(timestamp,symbol,price,imbalance,signal,trend) VALUES(?,?,?,?,?,?)",
@@ -328,10 +332,15 @@ class Store:
                     )
                     db.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)", equity)
                     db.executemany("INSERT INTO decisions VALUES(?,?,?)", decisions)
+                    if pulse:
+                        db.execute(
+                            "INSERT OR REPLACE INTO heartbeat VALUES(?,?,?)", pulse
+                        )
 
     def files(self, now):
         sizes = {k: 0 for k in BUDGET}
         victims = []
+        disposable = []
         for path in self.root.rglob("*"):
             if path.is_symlink() or not path.is_file():
                 continue
@@ -351,19 +360,36 @@ class Store:
                 ".part",
             ):
                 continue
+            if (
+                category in ("orderbook", "ticks", "logs", "errors")
+                and info.st_mtime < now - 3600
+            ):
+                disposable.append((info.st_mtime, path, group, info.st_size))
             if self.level >= 80 and category in ("orderbook", "ticks"):
                 days = 0.25
             if info.st_mtime < now - days * DAY:
                 if (
                     category == "market"
+                    and path.suffix == ".parquet"
                     and not path.with_suffix(".aggregated").exists()
                 ):
                     continue
                 victims.append((path, info.st_size))
+        selected = dict(victims)
+        remaining = sizes.copy()
+        for stamp, path, group, n in sorted(disposable):
+            if (
+                path in selected
+                or remaining[group] > BUDGET[group] * GB
+                or sum(remaining.values()) > 60 * GB
+            ):
+                selected[path] = n
+                remaining[group] -= n
         self.sizes = sizes
-        if sum(sizes.values()) >= 60 * GB:
+        self.capped = [k for k, v in sizes.items() if v >= BUDGET[k] * GB]
+        if self.capped or sum(sizes.values()) >= 60 * GB:
             self.heavy = False
-        return victims
+        return list(selected.items())
 
     def check(self, preview=False, force=False):
         with self.lock:
@@ -378,18 +404,23 @@ class Store:
                     ("decisions", "ts", 90),
                     ("maintenance", "ts", 90),
                     ("equity", "ts", 90),
+                    ("heartbeat", "ts", 90),
                 ]
 
                 if db.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='trials'"
                 ).fetchone():
                     tables.append(("trials", "exit", 365))
-                    if not preview and now - self.last_cleanup >= 3600:
-                        with db:
-                            db.execute(
-                                "UPDATE trials SET features=NULL WHERE exit<? AND features IS NOT NULL",
-                                (now - 180 * DAY,),
-                            )
+                    if not preview and (force or now - self.last_cleanup >= 3600):
+                        while True:
+                            with db:
+                                n = db.execute(
+                                    "UPDATE trials SET features=NULL WHERE id IN (SELECT id FROM trials WHERE exit<? AND features IS NOT NULL LIMIT 1000)",
+                                    (now - 180 * DAY,),
+                                ).rowcount
+                            if n < 1000:
+                                break
+                            time.sleep(0.005)
 
                 def count(table, col, days):
                     return db.execute(
@@ -405,10 +436,24 @@ class Store:
                         archive=count("trades", "exit_timestamp", 90),
                     )
                 removed = freed = archived = 0
-                if force or self.level >= 70 or now - self.last_cleanup >= 3600:
+                if (
+                    force
+                    or self.capped
+                    or self.level >= 70
+                    or now - self.last_cleanup >= 3600
+                ):
                     for p, n in victims:
                         p.unlink(missing_ok=True)
+                        if p.suffix == ".parquet":
+                            p.with_suffix(".aggregated").unlink(missing_ok=True)
                         freed += n
+                    for folder in (self.root / "temp").glob("????????-??????-??????"):
+                        if (
+                            folder.is_dir()
+                            and not folder.is_symlink()
+                            and folder.stat().st_mtime < now - DAY
+                        ):
+                            shutil.rmtree(folder)
                     for t, col, days in tables:
                         removed += purge(db, t, col, now - days * DAY)
                     if self.level < 90:
@@ -430,6 +475,7 @@ class Store:
                     db.execute("PRAGMA incremental_vacuum(256)")
                     self.last_cleanup = now
                     rotate(self.root)
+                    self.files(now)
                 self.measure()
                 with db:
                     db.execute(
@@ -451,12 +497,14 @@ class Store:
         if self.measure() >= 85:
             raise ValueError("low space")
         size = sum(p.stat().st_size for p in self.root.glob("*.db*"))
-        if (
-            self.last["free"] < size + 5 * GB
-            or self.sizes.get("backups", 0) + size > 8 * GB
-        ):
+        current = sum(
+            p.stat().st_size for p in (self.root / "backups").rglob("*") if p.is_file()
+        )
+        if self.last["free"] < size + 5 * GB or current + size > 8 * GB:
             raise ValueError("backup budget")
-        return backup(self.root)
+        name = backup(self.root)
+        self.files(time.time())
+        return name
 
     async def run(self):
         while True:

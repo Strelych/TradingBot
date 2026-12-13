@@ -4,8 +4,11 @@ set -eu
 cd "$(dirname "$0")"
 case "${1:-}" in
   export)
-    docker compose stop bot >&2
-    trap 'docker compose start bot >&2' EXIT
+    running=$(docker compose ps --status running -q bot)
+    if [ -n "$running" ]; then
+      docker compose stop bot >&2
+      trap 'docker compose start bot >&2' EXIT
+    fi
     docker compose run --rm --no-deps -T bot tar -C /app/data -czf - .
     ;;
   import)
