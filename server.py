@@ -21,6 +21,7 @@ import secrets
 import sys
 import adaptive
 import exit_study
+import grid_study
 import psutil
 import market
 import risk
@@ -35,7 +36,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.1.0-paper"
+VERSION = "v15.2.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -998,6 +999,8 @@ async def apply_symbols(changes, automatic=False):
         CONFIG.update(changes)
     else:
         config_api.commit_config(changes)
+    if old - new and hasattr(state, "grid"):
+        state.grid.retire(old - new, time.time())
     for x in new ^ old:
         state.frames.pop(x, None)
         state.last_book.pop(x, None)
@@ -1341,6 +1344,7 @@ async def lifespan(app):
         await rotate_pairs(CONFIG["symbols"])
         state.league = adaptive.League(sys.modules[__name__], state, time.time())
         state.study = exit_study.Observer(state.league)
+        state.grid = grid_study.Observer(state.league)
         feeds = [
             bybit_ws_handler(),
             refresh_frames(),
@@ -1369,6 +1373,8 @@ async def lifespan(app):
             state.league.close()
             if hasattr(state, "study"):
                 state.study.close()
+            if hasattr(state, "grid"):
+                state.grid.close()
         await close_http_session()
         state.db_conn.close()
 
@@ -2606,6 +2612,8 @@ def tick(now):
         if hasattr(state, "study"):
             state.study.capture("tick", now, event_offset)
         state.league.checkpoint(now)
+        if hasattr(state, "grid"):
+            state.grid.tick(now)
     if now - state.last_snapshot >= 10:
         rows = [
             (now, s, b["price"], b["imbalance"], b["signal"], b.get("trend", "UNKNOWN"))
@@ -2901,6 +2909,13 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
+@app.get("/api/grid-study")
+async def grid_study_api():
+    if not hasattr(state, "grid"):
+        return {"error": "Исследование доступно только в режиме Bybit paper"}
+    return state.grid.report()
 
 
 @app.get("/api/exit-study")

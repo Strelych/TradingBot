@@ -46,6 +46,7 @@ import market
 import validation
 import adaptive
 import exit_study
+import grid_study
 import storage
 
 assert bot.DATA == root
@@ -90,10 +91,14 @@ for i in range(2):
             assert restored["books"][name]["pending"] == book["pending"]
             assert restored["books"][name]["balance"] == book["balance"]
     st.study = exit_study.Observer(st.league)
+    st.grid = grid_study.Observer(st.league)
     # First round-trip the checkpoint exactly, then simulate a disconnected tick.
     if i or not frozen:
         bot.tick(now)
     assert not st.study.error
+    assert not st.grid.error
+    assert st.grid.report()["series"].endswith(st.league.version)
+    json.dumps(st.grid.report(), allow_nan=False)
     json.dumps(st.study.report(), allow_nan=False)
     if frozen:
         assert st.league.version == frozen["version"]
@@ -111,6 +116,8 @@ for i in range(2):
     version = st.league.version
     st.league.close()
     st.study.close()
+    st.grid.close()
+    assert not st.grid.error
     if frozen:
         assert totals(st.db_conn) == baseline
     st.db_conn.close()

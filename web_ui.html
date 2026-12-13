@@ -235,6 +235,21 @@
   <p id="learn-gate"></p>
  </div>
  <div class="section">
+  <div class="section-title">GRID v2 · сравнение заявок и сделок</div>
+  <div class="chips" id="grid-head"></div><p id="grid-status"></p>
+  <div id="grid-content" hidden>
+   <div id="grid-orders" class="ops-table"></div>
+   <p>Доля исполнений и среднее ожидание рассчитаны по исполненным и отменённым заявкам. Частичное исполнение считается один раз. Каждый уровень сетки учитывается отдельно.</p>
+   <div id="grid-pnl" class="ops-table"></div>
+   <p>Капитал и максимальная просадка учитывают открытые позиции. Остальные результаты рассчитаны по закрытым сделкам. При расходах ×1,5 пересчитываем те же исполнения.</p>
+   <details><summary>Отмены, отказы и движение цены после входа</summary>
+    <div id="grid-reasons" class="ops-table"></div>
+    <p>Изменение исполнимой котировки от цены входа в направлении позиции. В скобках указано число замеров. Отрицательные значения означают движение против позиции.</p>
+    <div id="grid-events" class="ops-table"></div>
+   </details>
+  </div>
+ </div>
+ <div class="section">
   <div class="section-title">Исследование выходов · v15.1</div>
   <div class="chips" id="exit-head"></div><p id="exit-status"></p>
   <div class="ops-table" id="exit-variants"></div>
@@ -746,6 +761,28 @@ function renderExitStudy(x){
  cells('exit-advice',['Пара','Основной выбор','Теневой выбор','Сторона','Правило','N','Нижняя граница улучшения, R'],Object.entries(x.ranked).map(([s,r])=>[s,r.baseline,r.strategy,r.side==='Buy'?'Long':'Short',names[r.rule],r.n,r.edge?f(r.edge):'—']));
 }
 
+function renderGrid(x){
+ const status=$('grid-status');
+ $('grid-content').hidden=true;
+ chips('grid-head',[]);
+ if(!x||x.error){status.textContent=x?.error||'Данные GRID временно недоступны';return}
+ const f=n=>n==null?'—':Number(n).toFixed(4);
+ const pct=n=>n==null?'—':(100*n).toFixed(3)+'%';
+ const move=([sum,n])=>n?pct(sum/n)+' ('+n+')':'—';
+ const why=r=>Object.entries(r).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+' ('+n+')').join(' · ')||'—';
+ const labels={base:'База · GRID',A:'A · Фильтр разворота',B:'B · Фильтр + ATR',C:'C · До 4 уровней'};
+ const rows=Object.entries(x.variants);
+ const when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
+ chips('grid-head',['v15.2 · Только исследование','4 счёта по 500 USDT','Старт '+when(x.start),'Обновлено '+when(x.last),'Разрывов потока '+x.gaps]);
+ status.textContent='У всех вариантов общий поток сигналов GRID. База меняет сторону сразу. A, B и C удерживают цену при слабом развороте до '+x.hold+' с. Для досрочной смены стороны нужны три подтверждения среднего дисбаланса от '+Math.round(x.threshold*100)+'%. B и C используют шаг 0,2–0,4% и цель с запасом на расходы. Ограничения риска действуют сразу. Результаты отделены от 30-дневного сравнения и обучения.';
+ cells('grid-orders',['Вариант','Заявок','Ожидают','Отменено','Исполнено','Из них частично','Доля исполнений','Среднее ожидание'],rows.map(([k,v])=>[labels[k],v.placed,v.pending,v.cancelled,v.filled,v.partial,pct(v.fill_rate),v.avg_wait==null?'—':v.avg_wait.toFixed(1)+' с']));
+ cells('grid-pnl',['Вариант','Капитал, USDT','Открыто','Закрыто','Чистый PnL, USDT','Среднее, R','Макс. просадка','PnL ×1,5, USDT'],rows.map(([k,v])=>[labels[k]+(v.halted?' · стоп':''),v.stale?'нет котировки':f(v.equity),v.positions,v.trades,v.trades?f(v.net):'—',f(v.avg_r),pct(v.dd),v.trades?f(v.stress):'—']));
+ cells('grid-reasons',['Вариант','Через 30 с','Через 60 с','Нет замера','Отмены','Отказы до размещения'],rows.map(([k,v])=>[labels[k],move(v.move30),move(v.move60),v.missed,why(v.reasons),why(v.blocked)]));
+ const kinds={placed:'Заявка',cancel:'Отмена',fill:'Вход',closed:'Выход'};
+ cells('grid-events',['Последние события','Вариант','Пара','Сторона','Уровень','Событие','Цена','Причина'],x.recent.filter(e=>kinds[e.kind]).reverse().map(e=>[when(e.ts),e.variant==='base'?'База':e.variant,e.symbol,e.side==='Buy'?'Long':'Short',e.level,kinds[e.kind],e.price,e.reason]));
+ $('grid-content').hidden=false;
+}
+
 let selfBusy=false;
 async function loadSelf(){
  if(selfBusy)return;
@@ -756,7 +793,8 @@ async function loadSelf(){
  const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
  const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
  try{
-  const [pairs,e,l,d,p,ex,study]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study'].map(x=>x==='exit-study'?requestOps(x).catch(()=>null):requestOps(x)));
+  const [pairs,e,l,d,p,ex,study,grid]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study','grid-study'].map(x=>x.endsWith('-study')?requestOps(x).catch(()=>null):requestOps(x)));
+  try{renderGrid(grid)}catch(err){renderGrid(null);console.error(err)}
   renderExitStudy(study);
   const m=l.ml;
   const n=l.progress||m;

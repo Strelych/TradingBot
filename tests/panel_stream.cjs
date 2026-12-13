@@ -13,7 +13,7 @@ let socket;
 const errors = [];
 w.WebSocket = class { constructor() { socket = this; } };
 w.console.error = (...args) => errors.push(args);
-w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows};');
+w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid};');
 
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
@@ -35,6 +35,16 @@ function tick(i, side) {
 
 try {
   const {hRow,money,aggRows}=w.testView;
+  const gridRow={placed:2,pending:0,cancelled:1,filled:1,partial:0,fill_rate:.5,avg_wait:12.43,
+    equity:500.01,positions:0,trades:1,net:.01,avg_r:.04,dd:.002,stress:-.001,
+    move30:[-.002,1],move60:[0,0],missed:0,reasons:{'смена стороны':1},blocked:{}};
+  w.testView.renderGrid({variants:{base:gridRow,A:gridRow,B:gridRow,C:gridRow},recent:[],hold:120,threshold:.15});
+  assert.equal(find('#grid-content').hidden,false);
+  assert.match(find('#grid-orders').textContent,/50.000%/);
+  assert.match(find('#grid-pnl').textContent,/-0.0010/);
+  assert.match(find('#grid-reasons').textContent,/-0.200%/);
+  w.testView.renderGrid(null);
+  assert.equal(find('#grid-content').hidden,true);
   const cases=[['BTCUSDT',-.00110825729999,'-$0.0011'],['ALGOUSDT',-.002214159379,'-$0.0022'],['ENAUSDT',-.01317086735999,'-$0.0132']];
   for(const [symbol,pnl,expected] of cases){
     const row=hRow({symbol,pnl,qty:.001,entry_price:47000,exit_price:46900,margin_used:23.5,gross_pnl:.1,exit_reason:'TRAILING_STOP',timestamp:1,exit_timestamp:2});
