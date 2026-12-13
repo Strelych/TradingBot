@@ -11,3 +11,6 @@ data/
 .env
 .env.*
 *.tar.gz
+
+# Local viewer deployment (template is tracked)
+investor/https.conf

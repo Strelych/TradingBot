@@ -209,6 +209,8 @@ if __name__ == "__main__":
         os.environ.update(BOT_DATA_DIR=root, BOT_FEED="demo")
         import server
 
+        stack.callback(server.adapter.adapter.kn_conn.close)
+
         logging.disable(logging.INFO)
         streams = {
             path.stem: (

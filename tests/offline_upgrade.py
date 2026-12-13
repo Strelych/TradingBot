@@ -32,7 +32,7 @@ import storage
 
 assert bot.DATA == root
 now = time.time()
-version=None
+version = None
 for i in range(2):
     st = bot.state = bot.BotState()
     st.db_conn, st.db_cursor = bot.init_db()

@@ -215,3 +215,74 @@ def test_investor_projection():
         dict(progress=[dict(strategy="A", admin="secret")]),
     )
     assert "secret" not in json.dumps(d) and d["equity"] == 500
+
+
+def test_no_admission_on_history(tmp_path):
+    import subprocess
+    import csv
+    import sys
+    from pathlib import Path
+
+    files = []
+    for symbol in ("BTCUSDT", "ETHUSDT"):
+        path = tmp_path / (symbol + ".csv")
+        files.append(str(path))
+        with path.open("w", newline="") as stream:
+            out = csv.writer(stream)
+            out.writerow("timestamp open high low close volume".split())
+            for i in range(3100):
+                p = 100 if i < 3010 else 100.5 + 0.01 * (i - 3010)
+                out.writerow(
+                    [i * 60, p, p + 0.25, p - 0.2, p, 100 if i == 3010 else 20]
+                )
+    result = subprocess.check_output(
+        [
+            sys.executable,
+            str(Path(__file__).parents[1] / "portfolio.py"),
+            *files,
+            "--strategy",
+            "AUTO",
+        ]
+    )
+    report = json.loads(result)
+    assert report["initial"] == 500 and not report["admissible"]
+    assert report["minutes"] == 3100 and "historical depth" in report["missing"]
+
+
+def test_rejected_liquidity_and_stale_restore(account):
+    now = time.time() - 15
+    a = setup(account, now)
+    try:
+        trigger(account, now)
+        assert a.shadows
+        account.orderbooks[S] = dict(bids={99: 1}, asks={101: 1})
+        bot.tick(now + 13)
+        assert a.regimes[S]["regime"] == "illiquid"
+    finally:
+        a.close()
+    b = setup(account, now + 90)
+    try:
+        assert not b.shadows
+    finally:
+        b.close()
+    assert account.db_conn.execute(
+        "SELECT count(*) FROM journal WHERE reason='restart_gap'"
+    ).fetchone()[0]
+
+
+def test_simulation_fault_cannot_prevent_exits(account, monkeypatch):
+    now = time.time() - 15
+    a = setup(account, now)
+    try:
+        trigger(account, now)
+        assert account.open_positions
+
+        def fail(*args):
+            raise ValueError("isolated failure")
+
+        monkeypatch.setattr(a, "step", fail)
+        account.orderbooks[S] = dict(bids={88: 1}, asks={88.01: 1})
+        bot.tick(now + 13)
+        assert a.fault and not account.open_positions
+    finally:
+        a.close()

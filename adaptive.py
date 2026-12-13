@@ -315,6 +315,9 @@ class League:
         self.variants = variants + int(not same)
         self.promoted = old.get("promoted", False)
         self.rejected = old.get("rejected", False)
+        if not same:
+            for po in list(self.main.pending_orders):
+                self.bot.cancel(po)
         self.main.adaptive_policy = self.promoted
         self.regimes = old.get("regimes", {})
         self.status = old.get("status", {})
@@ -472,9 +475,16 @@ class League:
         pred = None
         if self.model:
             pred = learning.predict(self.model, x)
+            if (
+                pred["fill"] is not None
+                and not sig.market
+                and score["lower"] is not None
+            ):
+                score["lower"] = min(score["lower"], score["lower"] * pred["fill"])
             if score["lower"] is not None:
                 score["lower"] = min(score["lower"], pred["expected"])
         row["forecast"] = pred
+        row["regime"] = reg
         reason = (
             "режим " + reg
             if reg in research.UNSAFE
@@ -741,6 +751,8 @@ class League:
                 b.seen = now
             else:
                 b.invalid = "stale_book"
+                if b.pending_orders:
+                    self.event(key, "excluded", s, reason=b.invalid)
             if b.pending_orders:
                 pick = b.picks[s]
                 live = self.lab.ranks.get(s, {}).get("candidates", [])
@@ -790,6 +802,14 @@ class League:
         self.queue.clear()
         self.sync_shadows()
 
+    def risk_event(self, b, now):
+        role = getattr(b, "book_id", "main")
+        stamp = (int(now // 3600), b.guard.get("halted"), b.guard.get("daily"))
+        key = ("risk", role)
+        if self.seen.get(key) != stamp:
+            self.event(role, "risk", body=b.guard)
+            self.seen[key] = stamp
+
     def report(self):
         return dict(
             start=self.start,
@@ -814,7 +834,7 @@ class League:
         minute = int((now - self.start) // 60)
         if minute != self.last_min:
             self.last_min = minute
-            self.ready += int(self.healthy(now))
+            self.ready += int(self.healthy(now) and self.main.is_trading)
         hour = int(now // 3600)
         if self.last_hour != hour:
             self.last_hour = hour
@@ -896,7 +916,14 @@ class League:
             model
             and self.model_name != model
             and not self.promoted
-            and (self.rejected or len(self.days) >= 30 or not self.model_name)
+            and (
+                self.rejected
+                or (
+                    len(self.days) >= 30
+                    and self.books["candidate"].metrics["independent"] >= 100
+                )
+                or not self.model_name
+            )
         ):
             self.restore(self.dump(), model)
             with self.main.db_conn:

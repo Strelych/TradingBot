@@ -657,6 +657,8 @@ def publish_frame(symbol, info, bars, now=None):
     hour = bars.get("60", [])[:-1]
     context = horizon(bars.get("15", [])[:-1], hour)
     reg.update(research.features(bars.get("15", [])[:-1]))
+    if hasattr(state, "league"):
+        reg["regime"] = state.league.regimes.get(symbol, {}).get("regime", "uncertain")
     reg["channel"] = context["channel"]
     reg["atr15_pct"] = context["atr15"] / closes[-1]
     reg["atr60_pct"] = context["atr60"] / closes[-1]
@@ -1762,6 +1764,11 @@ def block_reason(symbol, now, spread, frame, active, fee=0, account=None):
         and frame["reg"].get("regime", "uncertain") in research.UNSAFE
     ):
         return "опасный или неподтверждённый режим"
+    if hasattr(state, "league") and (
+        now - state.market.metrics.get(symbol, {}).get("ts", 0) >= 180
+        or now - state.league.lab.last.get(symbol, 0) > 10
+    ):
+        return "устарели признаки рынка"
     if state.guard.get("stale"):
         return "нет оценки открытой позиции"
     if state.guard.get("halted") or state.guard.get("daily"):
@@ -2270,7 +2277,7 @@ def process_tick(symbol, now, account=None):
     frame = state.frames.get(symbol)
     closed = manage_exits(symbol, now, frame, bid, ask, account=account)
     if hasattr(state, "league"):
-        imbalance, counter, walls = state.league.prepared[symbol]
+        imbalance, counter, walls = state.league.prepared.get(symbol, (0, 0, []))
     else:
         imbalance, counter, walls = prepare_signal(symbol, now, book, bid, ask, frame)
         active = active_strategy(symbol, account=account)
@@ -2476,6 +2483,8 @@ def guard_account(now, account=None):
             risk.charge(p, state.market.metrics.get(p["symbol"]), now)
     before = state.guard.get("halted") or state.guard.get("daily")
     risk.mark(state.stats, quote_positions(now, account=account), state.guard)
+    if hasattr(state, "league") and not getattr(state, "shadow", False):
+        state.league.risk_event(state, now)
     if (
         hasattr(state, "lab")
         and not hasattr(state, "book_id")
@@ -2501,7 +2510,17 @@ def tick(now):
     guard_account(now)
     symbols = CONFIG["symbols"]
     if hasattr(state, "league"):
-        state.league.step(now, symbols)
+        try:
+            state.league.step(now, symbols)
+        except Exception:
+            # Experimental failures must never stop position management.
+            if not state.league.fault:
+                logger.exception("Ошибка сравнения портфелей")
+            state.league.fault = "ошибка сравнения портфелей"
+            state.loop_errors += 1
+            state.league.prepared = {}
+            for po in list(state.pending_orders):
+                cancel(po)
     if hasattr(state, "lab"):
         symbols = sorted(
             symbols,
@@ -2776,6 +2795,8 @@ async def risk_report():
 async def resume_risk():
     if state.open_positions or state.pending_orders or not state.guard.get("halted"):
         raise HTTPException(409, "Сначала закройте позиции и отмените заявки")
+    if hasattr(state, "league"):
+        state.league.event("main", "policy", reason="manual_resume", body=state.guard)
     state.guard.update(peak=state.guard["equity"], halted=False, dd=0)
     state.save_stats()
     return {"ok": True}

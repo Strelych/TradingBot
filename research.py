@@ -238,6 +238,27 @@ class Lab:
         if league is None:
             self.resolve(s, now, bid, ask, frame, manage, cfg)
         if now - self.last.get(s, 0) < 5:
+            if league and (
+                2 * (ask - bid) / (ask + bid) > cfg["max_spread_pct"]
+                or now - frame["ts"] > 60
+                or now - self.market.metrics.get(s, {}).get("ts", 0) > 180
+            ):
+                previous = league.regimes.get(s, {})
+                if previous.get("regime") not in UNSAFE:
+                    unsafe = (
+                        "illiquid"
+                        if 2 * (ask - bid) / (ask + bid) > cfg["max_spread_pct"]
+                        else "uncertain"
+                    )
+                    league.regimes[s] = dict(
+                        minute=frame.get("minute", int(now // 60) - 1),
+                        raw=unsafe,
+                        count=0,
+                        regime=unsafe,
+                    )
+                    frame["reg"]["regime"] = unsafe
+                    self.ranks.pop(s, None)
+                    league.event("market", "regime", s, reason=unsafe)
             return
         self.last[s] = now
         m = self.market
