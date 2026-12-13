@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 import os
 import market
+import research
 import storage
 import adapter
 import analyzer
@@ -25,7 +26,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.1-paper"
+VERSION = "v14.2-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -589,6 +590,7 @@ def publish_frame(symbol, info, bars, now=None):
     reg = analyzer.regime(state, symbol)
     hour = bars.get("60", [])[:-1]
     context = horizon(bars.get("15", [])[:-1], hour)
+    reg.update(research.features(bars.get("15", [])[:-1]))
     reg["channel"] = context["channel"]
     reg["atr15_pct"] = context["atr15"] / closes[-1]
     reg["atr60_pct"] = context["atr60"] / closes[-1]
@@ -1149,6 +1151,7 @@ async def lifespan(app):
         await init_http_session()
         state.auto_pairs = os.getenv("BOT_UNIVERSE", "auto") == "auto"
         state.market = market.Market(DATA, state.store)
+        state.lab = research.Lab(state.db_conn, state.market)
         await rotate_pairs(CONFIG["symbols"])
         feeds = [
             bybit_ws_handler(),
@@ -1304,6 +1307,10 @@ async def api_pairs():
         sr = state.support_resistance.get(s, {})
         reg = analyzer.regime(state, s)
         rec, reason = analyzer.recommend(reg)
+        if hasattr(state, "lab"):
+            d = adapter.adapter.last_decision.get(s, {})
+            rec, reason = d.get("strategy", "OFF"), d.get("reason", "сбор наблюдений")
+            reg = state.frames.get(s, {}).get("reg", reg)
         ov = CONFIG.get("pair_overrides", {}).get(s, {})
         eff_rm = eff_risk_mult(s, active_strategy(s))
         # fee_positive: True если ATR > fee_floor (пара может торговаться в плюс)
@@ -1388,6 +1395,10 @@ async def api_analytics():
         hours = analyzer.hour_stats(rows)
         reg = analyzer.regime(state, s)
         rec, reason = analyzer.recommend(reg)
+        if hasattr(state, "lab"):
+            d = adapter.adapter.last_decision.get(s, {})
+            rec, reason = d.get("strategy", "OFF"), d.get("reason", "сбор наблюдений")
+            reg = state.frames.get(s, {}).get("reg", reg)
         bo = state.frames.get(s, {}).get("bo", {"active": False})
         qs = analyzer.quality_score(rows) if len(rows) >= 5 else 0.0
         pairs[s] = {
@@ -1552,6 +1563,11 @@ def roll_day(now):
 def block_reason(symbol, now, spread, frame, active, fee=0):
     if getattr(state, "store", None) and state.store.level >= 90:
         return "недостаточно места"
+    if (
+        hasattr(state, "lab")
+        and state.lab.winner(symbol, now).get("strategy") != active
+    ):
+        return "нет допуска по независимым данным"
     if getattr(state, "auto_pairs", False):
         universe = state.market.universe
         if (
@@ -1650,6 +1666,8 @@ def fill(po, now, frame):
 
 
 def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
+    if hasattr(state, "lab") and state.lab.winner(symbol, now).get("side") != sig.side:
+        return "направление не подтверждено"
     if get_param(symbol, "allowed_side") not in ("BOTH", sig.side):
         return "сторона запрещена"
     if not sig.market and len(state.pending_orders) >= CONFIG["max_pending_orders"]:
@@ -1887,6 +1905,23 @@ def process_tick(symbol, now):
         else 0
     )
     state.imbalance_counters[symbol] = counter
+    if hasattr(state, "lab") and frame:
+        state.lab.observe(
+            symbol,
+            now,
+            frame,
+            bid,
+            ask,
+            imbalance,
+            counter,
+            walls,
+            CONFIG,
+            manage_position,
+            get_param(symbol, "strategy"),
+        )
+        adapter.adapter.evaluate(symbol, frame["reg"], frame["bo"])
+        active = active_strategy(symbol)
+        result["strat_active"] = active
     reason = block_reason(symbol, now, spread, frame, active)
     for po in list(state.pending_orders):
         if po.symbol != symbol:
@@ -2009,7 +2044,14 @@ def market_health(now):
 def tick(now):
     state.last_tick = now
     roll_day(now)
-    for symbol in CONFIG["symbols"]:
+    symbols = CONFIG["symbols"]
+    if hasattr(state, "lab"):
+        symbols = sorted(
+            symbols,
+            key=lambda s: state.lab.winner(s, now).get("lower", 0),
+            reverse=True,
+        )
+    for symbol in symbols:
         try:
             state.last_book[symbol] = process_tick(symbol, now)
         except sqlite3.Error:
@@ -2223,6 +2265,11 @@ async def universe_report():
         errors=m.errors if m else {},
         dropped=m.dropped if m else 0,
     )
+
+
+@app.get("/api/analyzer")
+async def instrument_report():
+    return state.lab.ranks if hasattr(state, "lab") else {}
 
 
 if __name__ == "__main__":

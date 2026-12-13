@@ -27,6 +27,7 @@ async def scan(get, now):
         for it in page["list"]:
             if (
                 it["status"] == "Trading"
+                and not it.get("symbolType")
                 and it["contractType"] == "LinearPerpetual"
                 and it["settleCoin"] == "USDT"
                 and int(it["launchTime"]) <= (day - 90 * DAY) * 1000

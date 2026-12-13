@@ -380,6 +380,11 @@ class Store:
                     ("equity", "ts", 90),
                 ]
 
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='trials'"
+                ).fetchone():
+                    tables.append(("trials", "exit", 365))
+
                 def count(table, col, days):
                     return db.execute(
                         f"SELECT count(*) FROM {table} WHERE {col}<?",
