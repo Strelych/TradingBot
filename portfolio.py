@@ -1,0 +1,120 @@
+"""Isolated portfolio simulation from synchronized SYMBOL.csv streams."""
+
+import argparse
+import json
+import logging
+import os
+import tempfile
+from pathlib import Path
+from contextlib import ExitStack
+from itertools import zip_longest
+from backtest import Bars, candles
+
+
+def synchronized(series):
+    for group in zip_longest(*series.values()):
+        if None in group or len({r[0] for r in group}) != 1:
+            raise ValueError("CSV timestamps differ")
+        yield dict(zip(series, group))
+
+
+def replay(bot, series, strategy):
+    cfg = bot.CONFIG
+    cfg.update(symbols=list(series), strategy=strategy, pair_overrides={})
+    bot.state = st = bot.BotState()
+    st.db_conn, st.db_cursor = bot.init_db()
+    st.ws_connected = st.is_trading = True
+    groups = {s: {tf: Bars(int(tf)) for tf in ["1", "5", "15", "60"]} for s in series}
+    peak = cfg["virtual_balance"]
+    dd = 0
+    count = 0
+    half = 0.0001
+    for rows in synchronized(series):
+        ts = next(iter(rows.values()))[0]
+        bot.roll_day(ts)
+        for s, (_, o, *_) in rows.items():
+            st.last_update_time[s] = ts
+            st.orderbooks[s] = dict(bids={o * (1 - half): 1}, asks={o * (1 + half): 1})
+            if len(groups[s]["60"].closed) < 50:
+                continue
+            info = dict(tick=1e-8, qty_step=1e-6, min_qty=1e-6, min_value=5)
+            bot.publish_frame(
+                s, info, {tf: [*g.closed, None] for tf, g in groups[s].items()}, ts
+            )
+            st.frames[s]["available"] = groups[s]["1"].closed[-1][5] * 0.01
+        for s in sorted(st.frames):
+            bot.process_tick(s, ts)
+        for s, row in rows.items():
+            _, o, h, l, c, v = row
+            for key, pos in list(st.open_positions.items()):
+                if pos["symbol"] != s:
+                    continue
+                long = pos["side"] == "Buy"
+                factor = 1 - half if long else 1 + half
+                if l * factor <= pos["sl"] if long else h * factor >= pos["sl"]:
+                    bot.finalize_close(key, pos, pos["sl"], "STOP_LOSS", now=ts + 59)
+                elif h * factor >= pos["tp"] if long else l * factor <= pos["tp"]:
+                    bot.finalize_close(key, pos, pos["tp"], "TAKE_PROFIT", now=ts + 59)
+            st.orderbooks[s] = dict(bids={c * (1 - half): 1}, asks={c * (1 + half): 1})
+            st.last_update_time[s] = ts + 59
+            if s in st.frames:
+                bot.manage_exits(
+                    s, ts + 59, st.frames[s], c * (1 - half), c * (1 + half)
+                )
+            for g in groups[s].values():
+                g.add(row)
+        equity = (
+            cfg["virtual_balance"]
+            + st.stats["total_pnl"]
+            + sum(p["current_pnl"] for p in bot.quote_positions(ts + 59))
+        )
+        peak = max(peak, equity)
+        dd = max(dd, 1 - equity / peak)
+        count += 1
+    if not st.frames:
+        raise ValueError("Provide more than 50 complete hours")
+    for key, p in list(st.open_positions.items()):
+        bot.finalize_close(
+            key,
+            p,
+            rows[p["symbol"]][4] * (1 - half if p["side"] == "Buy" else 1 + half),
+            "END",
+            now=ts + 59,
+        )
+    by_side = st.db_conn.execute(
+        "SELECT side,count(*),round(sum(pnl),5) FROM trades GROUP BY side"
+    ).fetchall()
+    st.db_conn.close()
+    return dict(
+        strategy=strategy,
+        symbols=sorted(series),
+        minutes=count,
+        initial=cfg["virtual_balance"],
+        net=st.stats["total_pnl"],
+        max_dd_close=dd,
+        by_side=by_side,
+        admissible=False,
+        missing=["membership", "historical depth", "funding", "contract history"],
+    )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("files", type=Path, nargs="+")
+    p.add_argument(
+        "--strategy",
+        default="TREND",
+        choices=["TREND", "BREAKOUT", "SWING", "GRID", "PULLBACK", "MEAN_REVERSION"],
+    )
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+        os.environ.update(BOT_DATA_DIR=root, BOT_FEED="demo")
+        import server
+
+        logging.disable(logging.INFO)
+        streams = {
+            path.stem: candles(stack.enter_context(path.open())) for path in args.files
+        }
+        if len(streams) != len(args.files):
+            p.error("Duplicate symbol")
+        print(json.dumps(replay(server, streams, args.strategy)))

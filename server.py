@@ -15,6 +15,8 @@ import websockets
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
+import os
+import market
 import storage
 import adapter
 import analyzer
@@ -23,7 +25,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.0-paper"
+VERSION = "v14.1-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -553,7 +555,7 @@ def strategy_atr(frame, strategy):
     return frame["sr"]["atr"]
 
 
-def publish_frame(symbol, info, bars):
+def publish_frame(symbol, info, bars, now=None):
     if symbol not in CONFIG["symbols"] or not info or not bars.get("1"):
         return
     kl = bars["1"][:-1]
@@ -590,7 +592,8 @@ def publish_frame(symbol, info, bars):
     reg["channel"] = context["channel"]
     reg["atr15_pct"] = context["atr15"] / closes[-1]
     reg["atr60_pct"] = context["atr60"] / closes[-1]
-    adapter.adapter.evaluate(symbol, reg, bo)
+    if now is None:
+        adapter.adapter.evaluate(symbol, reg, bo)
     zone = None
     if len(hour) >= max(CONFIG["atr_period"] + 1, 50):
         zone = (
@@ -602,7 +605,7 @@ def publish_frame(symbol, info, bars):
     state.frames[symbol] = dict(
         **context,
         zone=zone,
-        ts=time.time(),
+        ts=time.time() if now is None else now,
         sr=sr,
         mtf=mtf,
         bo=bo,
@@ -859,7 +862,30 @@ def market_price(price, side):
     return price * (1 + (1 if side == "Buy" else -1) * CONFIG["slippage_bps"] / 10000)
 
 
-async def apply_symbols(changes):
+async def public(endpoint, **params):
+    data = await fetch_json(
+        f"{CONFIG['bybit_base_url']}/v5/market/{endpoint}",
+        {"category": "linear", **params},
+        ep=endpoint,
+    )
+    if not data:
+        raise OSError(endpoint + " unavailable")
+    return data["result"]
+
+
+async def rotate_pairs(symbols):
+    kept = {p["symbol"] for p in state.open_positions.values()}
+    for po in list(state.pending_orders):
+        if po.symbol not in symbols:
+            cancel(po)
+    selected = list(symbols) + sorted(kept - set(symbols))
+    if selected != CONFIG["symbols"]:
+        await apply_symbols({"symbols": selected}, automatic=True)
+
+
+async def apply_symbols(changes, automatic=False):
+    if getattr(state, "auto_pairs", False) and not automatic:
+        raise HTTPException(409, "Включён автоматический отбор пар")
     old = set(state.orderbooks)
     new = set(changes["symbols"])
     if any(
@@ -869,7 +895,10 @@ async def apply_symbols(changes):
         raise HTTPException(
             409, "Сначала закройте позиции и отмените заявки удаляемой пары"
         )
-    config_api.commit_config(changes)
+    if automatic:
+        CONFIG.update(changes)
+    else:
+        config_api.commit_config(changes)
     for x in new ^ old:
         state.frames.pop(x, None)
         state.last_book.pop(x, None)
@@ -1118,7 +1147,19 @@ async def lifespan(app):
     adapter.adapter.start(state, CONFIG, get_param, config_api)
     if FEED == "bybit":
         await init_http_session()
-        feeds = [bybit_ws_handler(), refresh_frames()]
+        state.auto_pairs = os.getenv("BOT_UNIVERSE", "auto") == "auto"
+        state.market = market.Market(DATA, state.store)
+        await rotate_pairs(CONFIG["symbols"])
+        feeds = [
+            bybit_ws_handler(),
+            refresh_frames(),
+            state.market.poll(public, lambda: CONFIG["symbols"]),
+            state.market.writer(),
+        ]
+        if state.auto_pairs:
+            feeds.append(
+                state.market.schedule(public, rotate_pairs, lambda: CONFIG["symbols"])
+            )
     else:
         feeds = [demo_feed()]
     tasks = [
@@ -1461,8 +1502,24 @@ async def process_bybit_message(message):
             stamp, float(message.get("ts", stamp * 1000)) / 1000
         )
         state.ws_connected = True
+        if hasattr(state, "market"):
+            state.market.record(
+                symbol,
+                "orderbook",
+                stamp,
+                lambda: [
+                    sorted(ob["bids"].items(), reverse=True)[:10],
+                    sorted(ob["asks"].items())[:10],
+                ],
+                5,
+            )
     elif "publicTrade" in topic and data:
-        state.last_prices[topic.split(".")[-1]] = float(data[-1].get("p", 0))
+        symbol = topic.split(".")[-1]
+        if symbol not in state.orderbooks:
+            return
+        if hasattr(state, "market"):
+            state.market.trade(symbol, data, time.time())
+        state.last_prices[symbol] = float(data[-1].get("p", 0))
 
 
 def active_strategy(symbol):
@@ -1495,6 +1552,14 @@ def roll_day(now):
 def block_reason(symbol, now, spread, frame, active, fee=0):
     if getattr(state, "store", None) and state.store.level >= 90:
         return "недостаточно места"
+    if getattr(state, "auto_pairs", False):
+        universe = state.market.universe
+        if (
+            not universe.get("verified")
+            or universe["day"] != int(now // 86400) * 86400
+            or symbol not in universe["symbols"]
+        ):
+            return "нет подтверждённого состава рынка"
     if not state.is_trading:
         return "входы выключены"
     if not frame or now - frame["ts"] > 60:
@@ -1647,6 +1712,8 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     qty = compute_size(symbol, entry, abs(entry - sl), rm)
     if sig.level:
         qty /= CONFIG["grid_levels"]
+    if "available" in frame:
+        qty = min(qty, frame["available"])
     qty = round_qty(qty, info)
     if qty <= 0 or qty < info["min_qty"] or qty * entry < info.get("min_value", 0):
         return "ниже минимума контракта"
@@ -2143,6 +2210,19 @@ async def restore(name: str):
 
     await asyncio.to_thread(stage)
     return dict(ok=True, restart_required=True)
+
+
+@app.get("/api/universe")
+async def universe_report():
+    m = getattr(state, "market", None)
+    return dict(
+        auto=getattr(state, "auto_pairs", False),
+        symbols=CONFIG["symbols"],
+        snapshot=m.universe if m else {},
+        metrics=m.metrics if m else {},
+        errors=m.errors if m else {},
+        dropped=m.dropped if m else 0,
+    )
 
 
 if __name__ == "__main__":

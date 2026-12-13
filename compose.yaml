@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:${BOT_PORT:-8765}:8765"
     environment:
       BOT_FEED: ${BOT_FEED:-bybit}
+      BOT_UNIVERSE: ${BOT_UNIVERSE:-auto}
     volumes:
       - bot-data:/app/data
     read_only: true
