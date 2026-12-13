@@ -328,7 +328,7 @@ function createMarket(sym){const c=document.createElement('div');c.className='ma
  '<div class="walls-mini"><span class="wall-label">Ask:</span><div class="wall-bar"><div class="wall-bar-fill ask" style="width:0%"></div></div></div>'+
  '<div class="wall-line m-wall"></div><span class="bo-badge m-bo" style="display:none"></span>'+
  '<div class="strat-line"><select class="strat-select m-strat" onchange="setStrategy(\''+sym+'\',this.value)">'+
- ['AUTO','WALL','TREND','SWING','GRID','BREAKOUT','OFF'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+
+ ['AUTO','WALL','TREND','SWING','GRID','BREAKOUT','PULLBACK','MEAN_REVERSION','OFF'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+
  '</select><span class="strat-badge m-active">—</span><span class="m-rec" style="font-size:10px;color:#8b949e"></span></div>'+
  '<div class="status-line m-status"></div><div class="checks m-checks"></div>'+
  '<div class="entry-status"><div class="readiness-wrapper"><span class="readiness-ring"></span><span class="readiness-text">Готовность входа</span></div><div class="stepper"><div class="step fail"><span class="step-icon fail">✗</span><span>Риск</span></div><div class="step fail"><span class="step-icon fail">✗</span><span>Мин.сумма</span></div><div class="step fail"><span class="step-icon fail">✗</span><span>Сигнал</span></div></div><div class="check-list" style="margin-top:8px"></div></div>';return c}
@@ -471,7 +471,7 @@ function renderAdapt(d){$('adapt-ver').textContent='config v'+(d.version||0);let
  for(const[s,p]of Object.entries(d.pairs)){const dec=p.decision||{};const mode=p.adapter_mode||'balanced';
   h+='<div class="h-card"><div class="h-head"><span class="symbol">'+s+'</span>'+
   '<select class="strat-select" onchange="setStrategy(\''+s+'\',this.value)">'+
-  ['AUTO','WALL','TREND','SWING','GRID','BREAKOUT','OFF'].map(x=>'<option '+(x===(p.set||'AUTO')?'selected':'')+' value="'+x+'">'+x+'</option>').join('')+'</select>'+
+  ['AUTO','WALL','TREND','SWING','GRID','BREAKOUT','PULLBACK','MEAN_REVERSION','OFF'].map(x=>'<option '+(x===(p.set||'AUTO')?'selected':'')+' value="'+x+'">'+x+'</option>').join('')+'</select>'+
   '<select class="strat-select" style="margin-left:6px" onchange="setAdapterMode(\''+s+'\',this.value)">'+
   [['aggressive','Агрессивный'],['balanced','Сбалансированный'],['tight','Тайтовый'],['manual','Ручной']].map(x=>'<option '+(x[0]===mode?'selected':'')+' value="'+x[0]+'">'+x[1]+'</option>').join('')+'</select>'+
   (p.locked?'<span class="h-reason">🔒 manual</span>':'')+

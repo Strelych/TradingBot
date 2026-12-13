@@ -164,7 +164,7 @@ def perf_by_strategy(rows):
 
 def strategy_scores(rows, min_n=3):
     out = {}
-    VALID = {"WALL", "TREND", "SWING", "GRID", "BREAKOUT"}
+    VALID = {"WALL", "TREND", "SWING", "GRID", "BREAKOUT", "PULLBACK", "MEAN_REVERSION"}
     for s, pm in perf_by_strategy(rows).items():
         if s not in VALID:
             continue  # whitelist

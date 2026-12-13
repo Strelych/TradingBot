@@ -26,7 +26,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.2-paper"
+VERSION = "v14.3-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -551,7 +551,7 @@ def horizon(fifteen, hour):
 def strategy_atr(frame, strategy):
     if strategy in ("TREND", "SWING"):
         return frame["atr60"]
-    if strategy == "BREAKOUT":
+    if strategy in ("BREAKOUT", "PULLBACK", "MEAN_REVERSION"):
         return frame["atr15"]
     return frame["sr"]["atr"]
 
@@ -1670,6 +1670,11 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         return "направление не подтверждено"
     if get_param(symbol, "allowed_side") not in ("BOTH", sig.side):
         return "сторона запрещена"
+    if any(
+        p["symbol"] == symbol and p["side"] != sig.side
+        for p in state.open_positions.values()
+    ) or any(p.symbol == symbol and p.side != sig.side for p in state.pending_orders):
+        return "встречная позиция"
     if not sig.market and len(state.pending_orders) >= CONFIG["max_pending_orders"]:
         return "лимит заявок"
     if (
@@ -1720,7 +1725,7 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     if gain <= 0:
         return "цель не покрывает издержки"
     if (
-        active in ("TREND", "BREAKOUT", "WALL", "SWING")
+        active in ("TREND", "BREAKOUT", "WALL", "SWING", "PULLBACK", "MEAN_REVERSION")
         and gain < loss * CONFIG["min_reward_risk"]
     ):
         return "недостаточная цель после издержек"
@@ -1730,6 +1735,11 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     qty = compute_size(symbol, entry, abs(entry - sl), rm)
     if sig.level:
         qty /= CONFIG["grid_levels"]
+        qty = min(
+            [qty]
+            + [p.qty for p in state.pending_orders if p.symbol == symbol]
+            + [p["qty"] for p in state.open_positions.values() if p["symbol"] == symbol]
+        )
     if "available" in frame:
         qty = min(qty, frame["available"])
     qty = round_qty(qty, info)
@@ -1845,7 +1855,7 @@ def manage_position(pos, px, atr, now):
         if pos["tp"] > 0 and px <= pos["tp"]:
             return "TAKE_PROFIT"
     ts = pos.get("time_stop") or get_param(symbol, "time_stop_seconds")
-    if ts > 0 and now - pos["timestamp"] > ts and prof < (be if be > 0 else 0.003):
+    if ts > 0 and now - pos["timestamp"] >= ts:
         return "TIME_STOP"
     return None
 
@@ -1936,7 +1946,10 @@ def process_tick(symbol, now):
             or total_notional() > CONFIG["max_total_notional"]
             or (
                 po.strategy == "GRID"
-                and (frame["trend"] == "BEARISH" or frame["bo"]["active"])
+                and (
+                    frame["trend"] == ("BEARISH" if po.side == "Buy" else "BULLISH")
+                    or frame["bo"]["active"]
+                )
             )
         ):
             cancel(po)

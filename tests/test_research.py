@@ -58,3 +58,26 @@ def test_shadow_ledger(tmp_path):
         )
     assert not lab.winner("A", 502)
     assert db.execute("SELECT count(*) FROM trials WHERE net_r<0").fetchone()[0] > 0
+
+
+def test_new_signals_both_sides():
+    from signals import signals
+
+    for a in ("PULLBACK", "MEAN_REVERSION", "GRID"):
+        for sign in (-1, 1):
+            trend = "BULLISH" if sign > 0 else "BEARISH"
+            frame = dict(
+                trend=trend,
+                mtf={"5": trend},
+                bo=dict(active=False),
+                atr15=1,
+                reg=dict(
+                    ema=100 + sign * 3 if a == "MEAN_REVERSION" else 100,
+                    adx=30 if a == "PULLBACK" else 15,
+                    slope=sign,
+                ),
+                sr=dict(atr=1, closes=[100, 100, 100 + sign]),
+            )
+            sig = next(signals(a, server.CONFIG, 99.99, 100.01, frame, 0, 0, []))
+            assert sig.side == ("Buy" if sign > 0 else "Sell")
+            assert sign * (sig.tp - sig.entry) > 0 and sign * (sig.entry - sig.sl) > 0

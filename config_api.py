@@ -165,7 +165,7 @@ CONFIG_META: Dict[str, Dict[str, Any]] = {
     "strategy": {
         "group": "Адаптер",
         "type": "str",
-        "desc": "Ручная стратегия пары: WALL/TREND/SWING/GRID/BREAKOUT/OFF/AUTO.",
+        "desc": "Ручная стратегия пары: WALL/TREND/SWING/GRID/BREAKOUT/PULLBACK/MEAN_REVERSION/OFF/AUTO.",
     },
     "allowed_side": {
         "group": "Риск и сайзинг",
@@ -600,7 +600,7 @@ CONFIG_META.update(
     }
 )
 CHOICES = {
-    "strategy": ["AUTO", "OFF", "WALL", "TREND", "SWING", "GRID", "BREAKOUT"],
+    "strategy": ["AUTO", "OFF", "WALL", "TREND", "SWING", "GRID", "BREAKOUT", "PULLBACK", "MEAN_REVERSION"],
     "adapter_mode": ["balanced", "tight", "aggressive", "manual"],
     "allowed_side": ["BOTH", "Buy", "Sell"],
 }

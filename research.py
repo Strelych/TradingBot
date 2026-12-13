@@ -6,7 +6,15 @@ import math
 from collections import defaultdict, deque
 from signals import signals
 
-STRATEGIES = ("WALL", "TREND", "BREAKOUT", "SWING", "GRID")
+STRATEGIES = (
+    "WALL",
+    "TREND",
+    "BREAKOUT",
+    "SWING",
+    "GRID",
+    "PULLBACK",
+    "MEAN_REVERSION",
+)
 UNSAFE = {"panic", "illiquid", "uncertain", "high_vol"}
 FIELDS = (
     "atr_pct",

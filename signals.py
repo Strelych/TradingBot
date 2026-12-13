@@ -54,7 +54,7 @@ def signals(strategy, cfg, bid, ask, frame, imbalance, confirmations, walls):
             entry + direction * target,
             "Канал 24h + EMA + MTF",
             market=True,
-            time_stop=172800,
+            time_stop=259200,
         )
     elif strategy == "BREAKOUT":
         bo = frame["bo"]
@@ -74,24 +74,71 @@ def signals(strategy, cfg, bid, ask, frame, imbalance, confirmations, walls):
             entry - direction * stop,
             entry + direction * target,
             "Пробой с объёмом",
-            time_stop=cfg["breakout_time_stop"],
+            time_stop=min(43200, cfg["breakout_time_stop"]),
+            market=True,
+        )
+    elif strategy in ("PULLBACK", "MEAN_REVERSION"):
+        reg = frame.get("reg", {})
+        mean = reg.get("ema", 0)
+        scale = frame.get("atr15", 0)
+        closes = sr.get("closes", [])
+        if not mean or scale <= 0 or len(closes) < 3:
+            return
+        if strategy == "PULLBACK":
+            direction = 1 if reg.get("slope", 0) > 0 else -1
+            if (
+                reg.get("adx", 0) < 25
+                or abs(mid - mean) > 0.65 * scale
+                or direction * (closes[-1] - closes[-2]) <= 0
+                or direction * imbalance < 0
+                or not any(
+                    v == ("BULLISH" if direction > 0 else "BEARISH")
+                    for v in frame["mtf"].values()
+                )
+            ):
+                return
+            stop = max(scale * 1.5, mid * 0.005)
+            target = stop * 2.5
+            duration = 86400
+        else:
+            direction = 1 if mid < mean else -1
+            if (
+                reg.get("adx", 100) >= 22
+                or frame["bo"]["active"]
+                or abs(mid - mean) < 2 * scale
+                or direction * (closes[-1] - closes[-2]) <= 0
+            ):
+                return
+            stop = max(scale, mid * 0.004)
+            target = abs(mean - mid)
+            duration = 21600
+        entry = ask if direction > 0 else bid
+        yield Signal(
+            "Buy" if direction > 0 else "Sell",
+            entry,
+            entry - direction * stop,
+            entry + direction * target,
+            strategy,
+            time_stop=duration,
             market=True,
         )
     elif strategy == "GRID":
-        if trend == "BEARISH" or frame["bo"]["active"]:
+        if frame["bo"]["active"] or frame.get("reg", {}).get("adx", 0) > 25:
             return
-        step = cfg["grid_step_pct"]
-        levels = cfg["grid_levels"]
+        direction = (
+            -1 if trend == "BEARISH" or (trend != "BULLISH" and imbalance < 0) else 1
+        )
+        step, levels = cfg["grid_step_pct"], cfg["grid_levels"]
         for i in range(1, levels + 1):
-            entry = mid * (1 - i * step)
+            entry = mid * (1 - direction * i * step)
             yield Signal(
-                "Buy",
+                "Buy" if direction > 0 else "Sell",
                 entry,
-                mid * (1 - (levels + 2) * step),
-                entry * (1 + step * cfg["grid_tp_mult"]),
+                mid * (1 - direction * (levels + 2) * step),
+                entry * (1 + direction * step * cfg["grid_tp_mult"]),
                 f"GRID {i}",
                 level=i,
-                time_stop=cfg["grid_time_stop_seconds"],
+                time_stop=min(172800, cfg["grid_time_stop_seconds"]),
             )
     elif strategy == "SWING":
         zone = frame.get("zone")
@@ -116,7 +163,9 @@ def signals(strategy, cfg, bid, ask, frame, imbalance, confirmations, walls):
         if abs(confirmations) < cfg["imbalance_confirmation_ticks"]:
             return
         long = confirmations > 0
-        if cfg["require_trend_alignment"] and (not aligned or trend != ("BULLISH" if long else "BEARISH")):
+        if cfg["require_trend_alignment"] and (
+            not aligned or trend != ("BULLISH" if long else "BEARISH")
+        ):
             return
         candidates = [w for w in walls if w["side"] == ("bid" if long else "ask")]
         if not candidates:
@@ -137,4 +186,5 @@ def signals(strategy, cfg, bid, ask, frame, imbalance, confirmations, walls):
             entry + direction * target,
             "Стена",
             wall=wall,
+            time_stop=min(1800, cfg["time_stop_seconds"]),
         )
