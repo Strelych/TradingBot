@@ -101,6 +101,7 @@ def schema(db):
         regime TEXT,entry REAL,exit REAL,net_r REAL,cost_r REAL,stop INTEGER,mfe REAL,mae REAL,
         features TEXT,valid INTEGER);
     CREATE INDEX IF NOT EXISTS trials_exit ON trials(exit);
+    CREATE TABLE IF NOT EXISTS models_pinned(name TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS shadow(key TEXT PRIMARY KEY,body TEXT);
     """)
 
@@ -113,6 +114,8 @@ class Lab:
         self.ranks = {}
         self.last = {}
         self.approved = {}
+        self.model = None
+        self.model_info = {}
         self.open = {k: json.loads(v) for k, v in db.execute("SELECT * FROM shadow")}
         for p in self.open.values():
             p["valid"] = False
@@ -234,9 +237,24 @@ class Lab:
                 vector = dict(
                     x, direction=sign, horizon=horizon, strategy=a, regime=reg, symbol=s
                 )
+                prediction = None
+                permitted = True
+                if self.model is not None:
+                    import learning
+
+                    prediction = learning.infer(
+                        self.model.predict(learning.vector(vector), thread_count=1)
+                    )
+                    permitted = learning.allows(prediction)
+                vector.update(
+                    prediction=prediction,
+                    model=self.model_info.get("active"),
+                    permitted=permitted,
+                )
                 metrics = estimate(self.samples[a, sig.side, reg], s, hour)
                 eligible = (
-                    manual in ("AUTO", a)
+                    permitted
+                    and manual in ("AUTO", a)
                     and (manual != "AUTO" or a != "BREAKOUT" or cfg["auto_breakout"])
                     and reg not in UNSAFE
                     and metrics["n"] >= 100
@@ -244,7 +262,14 @@ class Lab:
                     and self.approved.get((a, sig.side), False)
                 )
                 ranks.append(
-                    dict(strategy=a, side=sig.side, eligible=bool(eligible), **metrics)
+                    dict(
+                        strategy=a,
+                        side=sig.side,
+                        eligible=bool(eligible),
+                        prediction=prediction,
+                        model=vector["model"],
+                        **metrics,
+                    )
                 )
                 key = f"{s}:{a}:{sig.level}"
                 if key in self.open or now - frame["ts"] > 60:
@@ -278,7 +303,7 @@ class Lab:
                     atr=frame["atr60"]
                     if a in ("TREND", "SWING")
                     else frame["atr15"]
-                    if a == "BREAKOUT"
+                    if a in ("BREAKOUT", "PULLBACK", "MEAN_REVERSION")
                     else frame["sr"]["atr"],
                     mfe=0,
                     mae=0,

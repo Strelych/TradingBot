@@ -19,6 +19,7 @@ import os
 import market
 import risk
 import research
+import learning
 import storage
 import adapter
 import analyzer
@@ -27,7 +28,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.4-paper"
+VERSION = "v14.5-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -1180,6 +1181,7 @@ async def lifespan(app):
             refresh_frames(),
             state.market.poll(public, lambda: CONFIG["symbols"]),
             state.market.writer(),
+            learning.run(state.lab),
         ]
         if state.auto_pairs:
             feeds.append(
@@ -1836,6 +1838,11 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         regime=frame["reg"].get("regime"),
         estimate=pick,
     )
+    if pick.get("model"):
+        with state.db_conn:
+            state.db_conn.execute(
+                "INSERT OR IGNORE INTO models_pinned VALUES(?)", (pick["model"],)
+            )
     if adapter.adapter.version:
         with state.db_conn:
             state.db_conn.execute(
@@ -2403,6 +2410,11 @@ async def resume_risk():
     state.guard.update(peak=state.guard["equity"], halted=False, dd=0)
     state.save_stats()
     return {"ok": True}
+
+
+@app.get("/api/models")
+async def models_report():
+    return state.lab.model_info if hasattr(state, "lab") else {"status": "demo"}
 
 
 if __name__ == "__main__":

@@ -384,6 +384,12 @@ class Store:
                     "SELECT 1 FROM sqlite_master WHERE name='trials'"
                 ).fetchone():
                     tables.append(("trials", "exit", 365))
+                    if not preview and now - self.last_cleanup >= 3600:
+                        with db:
+                            db.execute(
+                                "UPDATE trials SET features=NULL WHERE exit<? AND features IS NOT NULL",
+                                (now - 180 * DAY,),
+                            )
 
                 def count(table, col, days):
                     return db.execute(
