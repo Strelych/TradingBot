@@ -32,8 +32,9 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.7-paper"
-BRANCH = "feature/v14-adaptive-engine"
+VERSION = "v14.7.1-paper"
+BRANCH = os.getenv("BOT_BRANCH", "unknown")
+REVISION = os.getenv("BOT_REVISION", "unknown")
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -2471,7 +2472,7 @@ async def get_version():
         cv = r[0] if r and r[0] is not None else 0
     except Exception:
         cv = 0
-    return {"version": VERSION, "config_version": cv, "branch": BRANCH}
+    return {"version": VERSION, "config_version": cv, "branch": BRANCH, "revision": REVISION}
 
 
 @app.get("/api/trades")
