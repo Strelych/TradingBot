@@ -42,6 +42,7 @@ def replay(bot, series, strategy):
                 s, info, {tf: [*g.closed, None] for tf, g in groups[s].items()}, ts
             )
             st.frames[s]["available"] = groups[s]["1"].closed[-1][5] * 0.01
+        bot.guard_account(ts)
         for s in sorted(st.frames):
             bot.process_tick(s, ts)
         for s, row in rows.items():

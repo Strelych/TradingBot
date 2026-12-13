@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 import os
 import market
+import risk
 import research
 import storage
 import adapter
@@ -26,7 +27,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.3-paper"
+VERSION = "v14.4-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -45,7 +46,7 @@ CONFIG = {
     "max_risk_pct": 0.01,
     "max_notional": 1000.0,
     "max_total_notional": 1500.0,
-    "max_open_positions": 3,
+    "max_open_positions": 4,
     "max_pending_orders": 12,
     "max_daily_trades": 30,
     "max_daily_commission": 10.0,
@@ -273,6 +274,7 @@ class BotState:
         self.last_book = {}
         self.last_tick = 0.0
         self.loop_errors = 0
+        self.guard = {}
         self.stats = {
             "virtual_balance": CONFIG["virtual_balance"],
             "initial_balance": CONFIG["virtual_balance"],
@@ -331,6 +333,11 @@ class BotState:
                 cooldown=self.cooldown_until,
                 demo_step=self.demo_step,
                 paused=self.session_paused,
+                guard={
+                    k: v
+                    for k, v in self.guard.items()
+                    if k not in ("equity", "stale", "dd")
+                },
             )
         )
         signature = (
@@ -421,6 +428,10 @@ def init_db():
     for name in ("mfe", "mae"):
         if name not in trade_columns:
             c.execute(f"ALTER TABLE trades ADD COLUMN {name} REAL")
+    if "meta" not in columns:
+        c.execute("ALTER TABLE open_positions ADD COLUMN meta TEXT")
+    if "meta" not in trade_columns:
+        c.execute("ALTER TABLE trades ADD COLUMN meta TEXT")
     c.execute("CREATE TABLE IF NOT EXISTS runtime(id INTEGER PRIMARY KEY,meta TEXT)")
     c.execute("CREATE INDEX IF NOT EXISTS trades_exit ON trades(exit_timestamp)")
     c.execute(
@@ -806,19 +817,19 @@ class PaperTradingEngine:
     def __init__(self, b):
         self.balance = b
 
-    def place_limit_order(self, symbol, side, qty, price):
+    def place_limit_order(self, symbol, side, qty, price, leverage=None):
         notional = qty * price
         commission = notional * CONFIG["commission_maker"]
-        margin = notional / CONFIG["leverage"]
+        margin = notional / (leverage or CONFIG["leverage"])
         if self.balance < margin + commission:
             return None
         self.balance -= margin + commission
         return {"notional": notional, "commission": commission, "margin": margin}
 
-    def place_market_order(self, symbol, side, qty, price):
+    def place_market_order(self, symbol, side, qty, price, leverage=None):
         notional = qty * price
         commission = notional * CONFIG["commission_taker"]
-        margin = notional / CONFIG["leverage"]
+        margin = notional / (leverage or CONFIG["leverage"])
         if self.balance < margin + commission:
             return None
         self.balance -= margin + commission
@@ -975,6 +986,11 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None):
         pos["entry_commission"],
         is_maker,
     )
+    meta = pos.get("meta", {})
+    funding = meta.get("funding", 0)
+    net -= funding
+    paper_engine.balance -= funding
+    meta["net_r"] = net / meta["risk"] if meta.get("risk") else None
     state.stats["total_pnl"] += net
     state.stats["daily_pnl"] += net
     state.stats["total_trades"] += 1
@@ -1002,7 +1018,7 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None):
     state.db_cursor.execute(
         """INSERT INTO trades(timestamp,symbol,side,entry_price,exit_price,qty,pnl,exit_reason,
         entry_trend,status,exit_timestamp,initial_tp,initial_sl,margin_used,gross_pnl,wall_price,strategy,
-        spread_pct,atr_pct,imbalance,wall_age,mtf5,mtf15,mfe,mae) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        spread_pct,atr_pct,imbalance,wall_age,mtf5,mtf15,mfe,mae,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             pos["timestamp"],
             pos["symbol"],
@@ -1029,6 +1045,7 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None):
             pos.get("mtf15", ""),
             pos.get("mfe", 0),
             pos.get("mae", 0),
+            json.dumps(meta),
         ),
     )
     del state.open_positions[key]
@@ -1049,8 +1066,8 @@ def save_open_positions():
             """INSERT INTO open_positions(key, symbol, side, entry_price, qty,
             timestamp, atr, sl, tp, strategy, margin_used, notional, entry_commission,
             wall_price, wall_age, entry_trend, time_stop, highest, mfe, mae,
-            spread_pct, atr_pct, imbalance, mtf5, mtf15, initial_sl)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            spread_pct, atr_pct, imbalance, mtf5, mtf15, initial_sl, meta)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 key,
                 pos["symbol"],
@@ -1078,6 +1095,7 @@ def save_open_positions():
                 pos.get("mtf5", ""),
                 pos.get("mtf15", ""),
                 pos.get("initial_sl", pos["sl"]),
+                json.dumps(pos.get("meta", {})),
             ),
         )
 
@@ -1116,6 +1134,7 @@ def restore_open_positions():
             "mtf5": row[23],
             "mtf15": row[24],
             "initial_sl": row[25] or row[7],
+            "meta": json.loads(row[26] or "{}"),
         }
     logger.info(f"✅ Восстановлено {len(state.open_positions)} позиций")
 
@@ -1127,6 +1146,7 @@ def restore_account():
     row = state.db_cursor.execute("SELECT meta FROM runtime WHERE id=1").fetchone()
     if row:
         meta = json.loads(row[0])
+        state.guard = meta.get("guard", {})
         state.demo_step = meta.get("demo_step", 0)
         state.session_paused = meta["paused"]
         state.cooldown_until.update(meta["cooldown"])
@@ -1135,6 +1155,8 @@ def restore_account():
             state.daily_commission = meta["commission"]
         else:
             state.stats["daily_pnl"] = 0
+            state.guard.pop("day_open", None)
+            state.guard.pop("daily", None)
     state.is_trading = CONFIG["autostart"] and not state.session_paused
 
 
@@ -1216,6 +1238,8 @@ async def web_ui_route():
 async def api_start():
     if (DATA / "restore.json").exists():
         raise HTTPException(409, "Нужен перезапуск")
+    if state.guard.get("halted"):
+        raise HTTPException(409, "Нужно подтвердить сброс стопа просадки")
     state.session_paused = False
     state.is_trading = True
     state.save_stats()
@@ -1292,6 +1316,7 @@ async def api_reset():
         )
         state.load_stats()
         paper_engine.balance = state.stats["virtual_balance"]
+        state.guard = {}
         state.daily_commission = state.daily_trades = 0
         state.cooldown_until.clear()
         state.saved = None
@@ -1558,9 +1583,15 @@ def roll_day(now):
         state.current_trading_day = today
         state.stats["daily_pnl"] = 0.0
         state.daily_trades = state.daily_commission = 0
+        state.guard.pop("day_open", None)
+        state.guard.pop("daily", None)
 
 
 def block_reason(symbol, now, spread, frame, active, fee=0):
+    if state.guard.get("stale"):
+        return "нет оценки открытой позиции"
+    if state.guard.get("halted") or state.guard.get("daily"):
+        return "стоп по просадке или дневному убытку"
     if getattr(state, "store", None) and state.store.level >= 90:
         return "недостаточно места"
     if (
@@ -1636,6 +1667,7 @@ def fill(po, now, frame):
     state.daily_commission += po.commission
     state.open_positions[key] = dict(
         symbol=po.symbol,
+        meta=getattr(po, "meta", {}),
         side=po.side,
         entry_price=po.price,
         qty=po.qty,
@@ -1742,7 +1774,34 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         )
     if "available" in frame:
         qty = min(qty, frame["available"])
-    qty = round_qty(qty, info)
+    equity = state.guard.get(
+        "equity", state.stats["initial_balance"] + state.stats["total_pnl"]
+    )
+    pick = state.lab.winner(symbol, now) if hasattr(state, "lab") else {}
+    fraction = risk.budget(
+        pick.get("lower", 0.1), frame["reg"].get("vol_rel", 1), state.guard.get("dd", 0)
+    )
+    fraction = min(fraction, get_param(symbol, "max_risk_pct")) * min(1, rm)
+    if sig.level:
+        fraction /= CONFIG["grid_levels"]
+    plan = risk.plan(
+        symbol,
+        sig.side,
+        entry,
+        sl,
+        loss,
+        qty,
+        info["qty_step"],
+        equity,
+        fraction,
+        get_param(symbol, "margin_pct"),
+        CONFIG["leverage"],
+        exposures(),
+        getattr(getattr(state, "market", None), "returns", {}),
+    )
+    if not plan:
+        return "лимит портфеля или изолированной маржи"
+    qty = plan.pop("qty")
     if qty <= 0 or qty < info["min_qty"] or qty * entry < info.get("min_value", 0):
         return "ниже минимума контракта"
     blocked = block_reason(symbol, now, spread, frame, active, qty * entry * fee_rate)
@@ -1753,7 +1812,7 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         if sig.market
         else paper_engine.place_limit_order
     )
-    order = reserve(symbol, sig.side, qty, entry)
+    order = reserve(symbol, sig.side, qty, entry, plan["leverage"])
     if not order:
         return "недостаточно средств"
     po = PendingOrder(
@@ -1771,6 +1830,18 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         grid_level=sig.level,
         time_stop=sig.time_stop,
     )
+    po.meta = dict(
+        plan,
+        version=adapter.adapter.version,
+        regime=frame["reg"].get("regime"),
+        estimate=pick,
+    )
+    if adapter.adapter.version:
+        with state.db_conn:
+            state.db_conn.execute(
+                "INSERT OR IGNORE INTO versions_pinned VALUES(?)",
+                (adapter.adapter.version,),
+            )
     po.created_at = now
     po.imbalance = imbalance
     po.spread_pct = spread
@@ -2016,9 +2087,14 @@ def quote_positions(now):
             current = max(ob["bids"]) if long else min(ob["asks"])
             exit_px = market_price(current, "Sell" if long else "Buy")
             net = (
-                (exit_px - p["entry_price"]) * (1 if long else -1)
-                - exit_px * CONFIG["commission_taker"]
-            ) * p["qty"] - p["entry_commission"]
+                (
+                    (exit_px - p["entry_price"]) * (1 if long else -1)
+                    - exit_px * CONFIG["commission_taker"]
+                )
+                * p["qty"]
+                - p["entry_commission"]
+                - p.get("meta", {}).get("funding", 0)
+            )
         positions.append(
             dict(
                 **p,
@@ -2054,9 +2130,30 @@ def market_health(now):
     )
 
 
+def exposures():
+    return [
+        (p["symbol"], p.get("meta", {}).get("risk", p["margin_used"]), p["margin_used"])
+        for p in state.open_positions.values()
+    ] + [
+        (p.symbol, getattr(p, "meta", {}).get("risk", p.margin), p.margin)
+        for p in state.pending_orders
+    ]
+
+
+def guard_account(now):
+    if hasattr(state, "market"):
+        for p in state.open_positions.values():
+            risk.charge(p, state.market.metrics.get(p["symbol"]), now)
+    risk.mark(state.stats, quote_positions(now), state.guard)
+    if state.guard.get("halted") or state.guard.get("daily"):
+        for po in list(state.pending_orders):
+            cancel(po)
+
+
 def tick(now):
     state.last_tick = now
     roll_day(now)
+    guard_account(now)
     symbols = CONFIG["symbols"]
     if hasattr(state, "lab"):
         symbols = sorted(
@@ -2087,8 +2184,8 @@ def tick(now):
                 rows,
                 (
                     int(now),
-                    state.stats["initial_balance"] + state.stats["total_pnl"],
-                    0,
+                    state.guard.get("equity", state.stats["initial_balance"]),
+                    state.guard.get("dd", 0),
                 ),
                 [
                     (now, s, json.dumps(b, ensure_ascii=False))
@@ -2283,6 +2380,29 @@ async def universe_report():
 @app.get("/api/analyzer")
 async def instrument_report():
     return state.lab.ranks if hasattr(state, "lab") else {}
+
+
+@app.get("/api/risk")
+async def risk_report():
+    rows = exposures()
+    return dict(
+        **state.guard,
+        open_risk=sum(r for s, r, m in rows),
+        margin=sum(m for s, r, m in rows),
+        slots=len(rows),
+        curve=state.db_conn.execute(
+            "SELECT * FROM equity ORDER BY ts DESC LIMIT 300"
+        ).fetchall()[::-1],
+    )
+
+
+@app.post("/api/risk/resume")
+async def resume_risk():
+    if state.open_positions or state.pending_orders or not state.guard.get("halted"):
+        raise HTTPException(409, "Сначала закройте позиции и отмените заявки")
+    state.guard.update(peak=state.guard["equity"], halted=False, dd=0)
+    state.save_stats()
+    return {"ok": True}
 
 
 if __name__ == "__main__":

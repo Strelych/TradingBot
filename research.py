@@ -3,6 +3,7 @@
 import json
 import statistics
 import math
+import risk as margin
 from collections import defaultdict, deque
 from signals import signals
 
@@ -139,6 +140,7 @@ class Lab:
                     continue
                 p.update(pending=False, timestamp=now)
             px = bid if long else ask
+            margin.charge(p, self.market.metrics.get(s), now)
             reason = manage(p, px, p["atr"], now)
             if not reason:
                 continue
