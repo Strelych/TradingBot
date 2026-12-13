@@ -683,6 +683,8 @@ def commit_config(changes):
     tmp = path.with_suffix(".tmp")
     data = {k: candidate[k] for k in CONFIG_META}
     data["pair_overrides"] = candidate["pair_overrides"]
+    if len(data["symbols"])>20:
+        data["symbols"]=data["symbols"][:20]
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     tmp.replace(path)
     cfg.update(changes)

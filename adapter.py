@@ -136,7 +136,7 @@ class Adapter:
             rm=1 if pick else 0
             reason=(f"Оценка {pick['expected']:.3f} R" if pick else "нет подтверждённого преимущества")
             self.canary[symbol]=rm
-            self.last_decision[symbol]=dict(strategy=strat,risk_mult=rm,reason=reason,ts=now,suggestions={})
+            self.last_decision[symbol]=dict(strategy=strat,risk_mult=rm,reason=reason,ts=now,suggestions=[])
             return
         self.publish_regime(symbol, reg, bo)
         rows = analyzer.get_rows(self.state.db_conn, symbol, 72)

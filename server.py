@@ -16,6 +16,9 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import HTMLResponse, JSONResponse
 
 import os
+import base64
+import secrets
+import psutil
 import market
 import risk
 import research
@@ -28,7 +31,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.5-paper"
+VERSION = "v14.6-paper"
 BRANCH = "feature/v14-adaptive-engine"
 
 logging.basicConfig(
@@ -899,7 +902,13 @@ async def rotate_pairs(symbols):
 
 async def apply_symbols(changes, automatic=False):
     if getattr(state, "auto_pairs", False) and not automatic:
-        raise HTTPException(409, "Включён автоматический отбор пар")
+        if set(changes["symbols"]) != set(state.orderbooks):
+            raise HTTPException(409, "Включён автоматический отбор пар")
+        changes = dict(
+            changes, symbols=state.market.universe.get("symbols") or changes["symbols"]
+        )
+        config_api.commit_config({k: v for k, v in changes.items() if k != "symbols"})
+        return
     old = set(state.orderbooks)
     new = set(changes["symbols"])
     if any(
@@ -1161,12 +1170,32 @@ def restore_account():
     state.is_trading = CONFIG["autostart"] and not state.session_paused
 
 
+def credential(root):
+    path = root / ".panel-password"
+    if not path.exists():
+        with os.fdopen(
+            os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+        ) as f:
+            f.write(secrets.token_urlsafe(24) + "\n")
+    secret = path.read_text().strip()
+    if not secret:
+        raise RuntimeError("Empty panel password")
+    return "Basic " + base64.b64encode(("admin:" + secret).encode()).decode()
+
+
+def authorized(headers):
+    return secrets.compare_digest(
+        headers.get("authorization", "").encode(), state.auth.encode()
+    )
+
+
 @asynccontextmanager
 async def lifespan(app):
     global state
     state = BotState()
     state.db_conn, state.db_cursor = init_db()
     state.store = storage.Store(DATA)
+    state.auth = credential(DATA)
     state.start_time = time.time()
     restore_account()
     adapter.adapter.start(state, CONFIG, get_param, config_api)
@@ -1216,9 +1245,18 @@ def same_origin(headers):
 
 @app.middleware("http")
 async def protect_controls(request: Request, call_next):
+    if request.url.path != "/healthz" and not authorized(request.headers):
+        return JSONResponse(
+            {"detail": "Войдите в панель"},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="Paper Trader"'},
+        )
     if request.method != "GET" and not same_origin(request.headers):
         return JSONResponse({"detail": "Origin rejected"}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/healthz")
@@ -2229,7 +2267,7 @@ async def analysis_loop():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    if not same_origin(websocket.headers):
+    if not authorized(websocket.headers) or not same_origin(websocket.headers):
         await websocket.close(code=1008)
         return
     await websocket.accept()
@@ -2310,7 +2348,10 @@ async def get_trades(limit: int = 1000, before: int = 2**63 - 1):
 
 @app.get("/api/storage/status")
 async def storage_status():
-    return state.store.status()
+    usage = psutil.Process()
+    return dict(
+        **state.store.status(), cpu=psutil.cpu_percent(), ram=usage.memory_info().rss
+    )
 
 
 @app.get("/api/storage/retention")
@@ -2415,6 +2456,29 @@ async def resume_risk():
 @app.get("/api/models")
 async def models_report():
     return state.lab.model_info if hasattr(state, "lab") else {"status": "demo"}
+
+
+@app.get("/api/research")
+async def research_report():
+    lab = getattr(state, "lab", None)
+    if not lab:
+        return dict(shadow=0, groups=[], tests=[], status="demo")
+    return dict(
+        shadow=len(lab.open),
+        groups=[
+            dict(
+                strategy=a,
+                side=d,
+                regime=r,
+                n=len(rows),
+                avg=sum(v for _, _, v in rows) / len(rows),
+            )
+            for (a, d, r), rows in lab.samples.items()
+            if rows
+        ],
+        tests=getattr(lab, "reports", []),
+        status="наблюдение" if not any(lab.approved.values()) else "есть допуск",
+    )
 
 
 if __name__ == "__main__":
