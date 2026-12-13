@@ -22,12 +22,30 @@ with (
         "select initial_balance,total_pnl,total_trades from session_stats where id=1"
     ).fetchone()
     positions = db.execute("select count(*) from open_positions").fetchone()[0]
+    prior = (
+        db.execute("select body from adaptive_state where id=1").fetchone()
+        if db.execute(
+            "SELECT count(*) FROM sqlite_master WHERE name='adaptive_state'"
+        ).fetchone()[0]
+        else None
+    )
+    frozen = json.loads(prior[0]) if prior else None
+
+    def totals(db):
+        return [
+            db.execute("select count(*) from " + k).fetchone()[0]
+            for k in ("trades", "trials", "runs")
+        ]
+
+    if frozen:
+        baseline = totals(db)
 shutil.copyfile(source / "config_override.json", root / "config_override.json")
 import server as bot
 import research
 import market
 import validation
 import adaptive
+import exit_study
 import storage
 
 assert bot.DATA == root
@@ -49,7 +67,36 @@ for i in range(2):
     st.lab = research.Lab(st.db_conn, st.market)
     st.lab.signature = validation.signature(bot.CONFIG)
     st.league = adaptive.League(bot, st, now)
-    bot.tick(now)
+    if frozen:
+        restored = st.league.dump()
+        for key in (
+            "version",
+            "tag",
+            "start",
+            "variants",
+            "days",
+            "origin",
+            "ready",
+            "promoted",
+            "rejected",
+            "model",
+            "previous",
+            "status",
+        ):
+            assert restored[key] == frozen[key], key
+        for name, book in frozen["books"].items():
+            for field in ("stats", "open_positions", "metrics"):
+                assert restored["books"][name][field] == book[field], (name, field)
+            assert restored["books"][name]["pending"] == book["pending"]
+            assert restored["books"][name]["balance"] == book["balance"]
+    st.study = exit_study.Observer(st.league)
+    # First round-trip the checkpoint exactly, then simulate a disconnected tick.
+    if i or not frozen:
+        bot.tick(now)
+    assert not st.study.error
+    json.dumps(st.study.report(), allow_nan=False)
+    if frozen:
+        assert st.league.version == frozen["version"]
     for endpoint in (
         "experiments",
         "intelligence",
@@ -63,5 +110,8 @@ for i in range(2):
         assert st.league.version == version
     version = st.league.version
     st.league.close()
+    st.study.close()
+    if frozen:
+        assert totals(st.db_conn) == baseline
     st.db_conn.close()
 print("Rehearsal passed", bot.VERSION, old, positions, version)

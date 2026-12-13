@@ -234,6 +234,20 @@
   <svg id="learn-chart" viewBox="0 0 760 145" style="width:100%;max-height:210px" role="img" aria-label="Изменение капитала портфелей за время сравнения, USDT"></svg>
   <p id="learn-gate"></p>
  </div>
+ <div class="section">
+  <div class="section-title">Исследование выходов · v15.1</div>
+  <div class="chips" id="exit-head"></div><p id="exit-status"></p>
+  <div class="ops-table" id="exit-variants"></div>
+  <p>Один вход даёт одну группу. Сравнение учитывает только полностью закрытые группы без пересечений внутри стратегии и направления. Просадка рассчитана по накопленной сумме R закрытых сделок. В последнем столбце показана доля убыточных выходов после переноса стопа.</p>
+  <details><summary>Как устроена проверка</summary><p id="exit-rules"></p><p id="exit-skips"></p></details>
+ </div>
+ <div class="section">
+  <div class="section-title">Как выбираются стратегии</div>
+  <p>Уникальные сигналы и выбор основного счёта считаются по идентификатору наблюдения. Заявки и исполнения считаются по отдельным ордерам. Одна идея может дать несколько заявок. Причины пропусков включают проверки теневых входов.</p>
+  <div class="ops-table" id="exit-funnel"></div>
+  <details><summary>По направлению и режиму рынка</summary><div class="ops-table" id="exit-groups"></div></details>
+  <p id="exit-forward"></p><div class="ops-table" id="exit-advice"></div>
+ </div>
  <div class="section"><div class="section-title">Рынок и выбор стратегии</div>
   <div id="learn-pairs" class="ops-table"></div>
   <p>Оценки кандидата после расходов в единицах риска (R). Для допуска требуется положительная нижняя граница.</p>
@@ -312,7 +326,15 @@ function formatPrice(p){if(p==null||isNaN(p))return '—';p=Number(p);
 function formatDuration(s){s=Math.floor(s||0);if(s<60)return s+'с';if(s<3600)return Math.floor(s/60)+'м '+(s%60)+'с';if(s<86400)return Math.floor(s/3600)+'ч '+Math.floor(s%3600/60)+'м';return Math.floor(s/86400)+'д'}
 function fmtDate(d){return pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())}
 function fmtDateTime(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())}
-function money(v){return (v>=0?'+$':'-$')+Math.abs(v).toFixed(2)}
+function amount(v){
+ const n=Math.abs(v);
+ return n>0&&n<0.0001?'＜$0.0001':'$'+n.toFixed(n>0&&n<1?4:2);
+}
+function money(v){return (v>=0?'+':'-')+amount(v)}
+function leverage(p,m){
+ const lev=m?.leverage??(p.margin_used>0?(p.notional||p.qty*p.entry_price)/p.margin_used:0);
+ return Number.isFinite(lev)&&lev>0?Number(lev.toFixed(2))+'×':'—';
+}
 function cls(v){return v>0?'stat-positive':v<0?'stat-negative':''}
 function initAudio(){if(!audioCtx){try{audioCtx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume()}
 function beep(f,d){if(!audioCtx)return;try{const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=f;o.type='sine';o.connect(g);g.connect(audioCtx.destination);g.gain.setValueAtTime(.08,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.0001,audioCtx.currentTime+(d||.15));o.start();o.stop(audioCtx.currentTime+(d||.15))}catch(e){}}
@@ -375,7 +397,7 @@ function handle(data){
   if(data.stats){const s=data.stats;const b=$('stat-balance');b.textContent='$'+(s.virtual_balance||0).toFixed(2);b.className='stat-value '+cls((s.virtual_balance||0)-(s.initial_balance||0));
    $('stat-trades').textContent=s.total_trades||0;const tot=(s.winning_trades||0)+(s.losing_trades||0);
    $('stat-wr').textContent=tot?((s.winning_trades||0)/tot*100).toFixed(1)+'%':'—';
-   const be=$('stat-be');if(be)be.textContent='±0: '+(s.breakeven||0)+(s.total_trades?' ('+(((s.breakeven||0)/s.total_trades)*100).toFixed(0)+'%)':'');
+   const be=$('stat-be');if(be)be.textContent='Прибыль до расходов, убыток или ноль после: '+(s.breakeven||0)+(s.total_trades?' ('+(((s.breakeven||0)/s.total_trades)*100).toFixed(0)+'%)':'');
    const p=$('stat-pnl');p.textContent=money(s.total_pnl||0);p.className='stat-value '+cls(s.total_pnl||0);
    const pp=$('stat-pnl-pct');if(pp&&s.initial_balance)pp.textContent=((s.total_pnl||0)/s.initial_balance*100).toFixed(1)+'% от старта';
    const d=$('stat-daily-pnl');d.textContent=money(s.daily_pnl||0);d.className='stat-value '+cls(s.daily_pnl||0);
@@ -463,9 +485,9 @@ function updatePosition(el,p){const pnl=p.current_pnl||0;const e=el.querySelecto
  const seconds=Math.floor(p.hold_time_sec||0);
  el.querySelector('.d-time').innerHTML='<strong>Время:</strong> '+(seconds>=3600?Math.floor(seconds/3600)+'ч '+pad(Math.floor(seconds/60)%60)+'м '+pad(seconds%60)+'с':formatDuration(seconds));
  el.querySelector('.d-tp').innerHTML='<span style="color:#3fb950"><strong>TP:</strong> '+formatPrice(p.tp_price)+'</span>';
- el.querySelector('.d-sl').innerHTML='<span style="color:#f85149"><strong>SL:</strong> '+formatPrice(p.sl_price)+'</span>';
+ el.querySelector('.d-sl').innerHTML='<span style="color:#f85149"><strong>SL:</strong> '+formatPrice(p.sl_price)+'</span>'+(p.meta?.stop_rule?' · '+p.meta.stop_rule:'');
  el.querySelector('.d-margin').innerHTML='<strong>Маржа:</strong> $'+(p.margin_used||0).toFixed(2);
- el.querySelector('.d-risk').textContent='Риск '+num(p.meta?.risk)+' USDT · '+(p.meta?.leverage??'—')+'×';
+ el.querySelector('.d-risk').textContent='Риск '+num(p.meta?.risk)+' USDT · '+ 'Плечо '+leverage(p,p.meta);
  el.querySelector('.d-liq').textContent='Расч. ликвидация '+formatPrice(p.meta?.liquidation);
  el.querySelector('.d-notional').innerHTML='<strong>Номинал:</strong> $'+(p.notional||0).toFixed(0)}
 function renderPending(list){$('pending-count').textContent='('+list.length+')';$('pending-empty').style.display=list.length?'none':'block';
@@ -507,7 +529,7 @@ function renderHistory(){const list=$('history-list');const t=histCache||[];cons
  $('history-summary').innerHTML='<div class="chips">'+
   '<span class="chip">Сделок <b>'+a.n+'</b></span><span class="chip">WR <b>'+a.wr.toFixed(1)+'%</b></span>'+
   '<span class="chip">Net <b>'+money(a.net)+'</b></span><span class="chip">Gross <b>'+money(a.gross)+'</b></span>'+
-  '<span class="chip">Издержки <b>$'+a.comm.toFixed(2)+'</b></span><span class="chip">±0 <b>'+a.be+'</b></span></div>';
+  '<span class="chip">Издержки <b>'+amount(a.comm)+'</b></span><span class="chip">Прибыль до расходов, убыток или ноль после <b>'+a.be+'</b></span></div>';
  $('history-count').textContent='(показано '+Math.min(histShown,t.length)+' из '+t.length+')';
  list.innerHTML=t.slice(0,histShown).map(hRow).join('')||'<div class="empty-state">Нет сделок</div>';
  $('btn-more').style.display=(t.length>histShown||t.length&&t.length%1000===0)?'inline-block':'none'}
@@ -520,14 +542,14 @@ function hRow(t){const meta=JSON.parse(t.meta||'{}'),net=t.pnl||0,gross=t.gross_
  '<span class="h-reason">'+(t.exit_reason||'')+'</span><span class="h-reason">'+(t.strategy||'')+'</span>'+
  '<span class="pnl '+cls(net)+'">'+money(net)+'</span></div>'+
  '<div class="h-details"><div>Вход: <strong>'+formatPrice(t.entry_price)+'</strong> → Выход: <strong>'+formatPrice(t.exit_price)+'</strong> | Δ '+dpc.toFixed(2)+'%</div>'+
- '<div>⏱️ '+formatDuration(dur)+' | Маржа: $'+(t.margin_used||0).toFixed(2)+' | Номинал: $'+notional.toFixed(0)+'</div>'+
- '<div>Gross: '+money(gross)+' | Комиссия: $'+fees.toFixed(2)+' · финансирование '+money(meta.funding||0)+' · '+num(meta.net_r)+' R | Net: '+money(net)+'</div>'+
- '<div>MFE: '+((t.mfe||0)*100).toFixed(2)+'% | MAE: '+((t.mae||0)*100).toFixed(2)+'% | TP: '+formatPrice(t.initial_tp)+' | SL: '+formatPrice(t.initial_sl)+(t.wall_price?' | 🧱 '+formatPrice(t.wall_price):'')+'</div></div></div>'}
+ '<div>⏱️ '+formatDuration(dur)+' | Маржа: $'+(t.margin_used||0).toFixed(2)+' | Плечо: '+leverage(t,meta)+' | Номинал: $'+notional.toFixed(0)+'</div>'+
+ '<div>Gross: '+money(gross)+' | Комиссия: '+amount(fees)+' · финансирование '+money(meta.funding||0)+' · '+num(meta.net_r)+' R | Net: '+money(net)+'</div>'+
+ '<div>MFE: '+((t.mfe||0)*100).toFixed(2)+'% | MAE: '+((t.mae||0)*100).toFixed(2)+'% | TP: '+formatPrice(t.initial_tp)+' | SL: '+formatPrice(t.initial_sl)+(meta.stop_execution?' | Стоп при выходе: '+formatPrice(meta.stop_execution.stop)+' · '+fmtDateTime(new Date(meta.stop_execution.ts*1000)):'')+(t.wall_price?' | 🧱 '+formatPrice(t.wall_price):'')+'</div></div></div>'}
 function loadAnalytics(){fetch('/api/analytics').then(r=>r.json()).then(renderAnalytics).catch(e=>{$('analytics-body').innerHTML='<div class="empty-state">Ошибка загрузки</div>'})}
 function renderAnalytics(a){let html='<div class="h-card"><div class="h-head"><span class="symbol">💼 Счёт</span>'+
  '<span class="strat-badge">config v'+(a.account.version||0)+'</span>'+
  '<span class="pnl '+cls(a.account.total_pnl)+'">'+money(a.account.total_pnl)+'</span></div>'+
- '<div class="h-details"><div>Баланс: <strong>$'+a.account.balance+'</strong> | ±0: '+(a.account.breakeven||0)+'</div>'+
+ '<div class="h-details"><div>Баланс: <strong>$'+a.account.balance+'</strong> | Прибыль до расходов, убыток или ноль после: '+(a.account.breakeven||0)+'</div>'+
  '<div>По дням: '+(a.daily||[]).map(d=>d.date.slice(5)+': '+money(d.net)).join(' | ')+'</div></div></div>';
  for(const[sym,p]of Object.entries(a.pairs)){const m=p.metrics||{};const r=p.regime||{};const bo=p.breakout||{};
   let perfHtml=Object.entries(p.perf||{}).map(([s,pm])=>s+': '+pm.n+'сд WR'+pm.wr+'% '+money(pm.net)).join(' | ')||'—';
@@ -538,7 +560,7 @@ function renderAnalytics(a){let html='<div class="h-card"><div class="h-head"><s
   '<span class="pnl '+cls(m.net||0)+'">'+money(m.net||0)+'</span></div>'+
   '<div class="prog"><div style="width:'+(p.progress||0)+'%"></div></div>'+
   '<div class="h-details">'+
-  '<div>📊 Выборка: <strong>'+(m.n||0)+'</strong> (72ч) | WR '+(m.wr||0)+'% | ±0: '+(m.breakeven||0)+'</div>'+
+  '<div>📊 Выборка: <strong>'+(m.n||0)+'</strong> (72ч) | WR '+(m.wr||0)+'% | Прибыль до расходов, убыток или ноль после: '+(m.breakeven||0)+'</div>'+
   '<div>Gross: '+money(m.gross||0)+' | Издержки: $'+(m.fees||0).toFixed(2)+' | Издержки / Gross: '+(m.gross?(m.fees/m.gross).toFixed(1):'—')+'×</div>'+
   '<div>MFE ср: '+((m.avg_mfe||0)*100).toFixed(2)+'% | MAE ср: '+((m.avg_mae||0)*100).toFixed(2)+'% | inst-stop: '+(m.inst_stop||0)+'</div>'+
   '<div>Захват прибыли: <b>'+(((m.avg_mfe||0)/((m.avg_mfe||0)+Math.abs(m.avg_mae||0))*100)||0).toFixed(0)+'%</b></div>'+
@@ -622,7 +644,7 @@ function exportTradesCSV(){if(!histCache||!histCache.length){alert('Нет да�
 function exportStatsCSV(){if(!histCache||!histCache.length){alert('Нет данных');return}
  const t=histCache,f=x=>x.toFixed(4),L=[];const a=aggRows(t);
  L.push('=== ОБЩАЯ СТАТИСТИКА ===','Метрика;Значение','Всего сделок;'+a.n,'Побед;'+a.w,'Поражений;'+(a.n-a.w),
- 'Winrate;'+a.wr.toFixed(1)+'%','Net PnL;'+f(a.net),'Gross PnL;'+f(a.gross),'Комиссии всего;'+f(a.comm),'±0 сделок;'+a.be,
+ 'Winrate;'+a.wr.toFixed(1)+'%','Net PnL;'+f(a.net),'Gross PnL;'+f(a.gross),'Комиссии всего;'+f(a.comm),'Прибыль до расходов, убыток или ноль после;'+a.be,
  'Средняя длительность (сек);'+a.dur.toFixed(1),'Лучшая сделка;'+f(a.best),'Худшая сделка;'+f(a.worst));
  function group(keyFn,title,header,rowFn){const map={};t.forEach(r=>{const k=keyFn(r);(map[k]=map[k]||[]).push(r)});
   L.push('',title,header);Object.keys(map).sort().forEach(k=>rowFn(k,aggRows(map[k])))}
@@ -700,6 +722,30 @@ function compareLines(report){
  add('text',{x:690,y:142,fill:'#b7c1d0','font-size':12},'Сейчас');
  $('learn-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+roles[k]+'   ';el.style.marginRight='12px';return el}));
 }
+function renderExitStudy(x){
+ const status=$('exit-status');
+ if(!x||x.error){status.textContent=x?.error||'Исследование недоступно';return}
+ const names={base:'Действующие выходы',buffer:'Запас на исполнение',steps:'Частичная фиксация',early:'Ранний трейлинг',wide:'Широкий трейлинг',advisor:'Выбор адаптера',vip0:'VIP 0 · пересчёт комиссий'};
+ const f=n=>n==null?'—':Number(n).toFixed(4);
+ const pct=n=>n==null?'—':(100*n).toFixed(2)+'%';
+ const rate=v=>[v.maker,v.taker].map(n=>(100*n).toFixed(3)+'%').join(' / ');
+ chips('exit-head',['Только наблюдение','Открыто групп '+x.active,'Завершено '+x.complete,'В сравнении '+x.variants.base.n,'Старт '+new Date(x.start*1000).toLocaleString('ru-RU')]);
+ status.textContent='Комиссии maker / taker в эксперименте '+rate(x.fees)+'. Сценарий VIP 0 '+rate(x.reference)+' для тех же исполнений. '+(x.complete?'':'Результаты появятся после выхода всех вариантов.');
+ cells('exit-variants',['Правило','N','Сумма, R','Среднее, R','Просадка, R','Расходы ×1,5, R','От пика до net, R','Частичных','В минус после переноса'],Object.entries(x.variants).map(([k,v])=>[names[k],v.n,...[v.net,v.avg,v.dd,v.stress,v.giveback].map(a=>v.n?f(a):'—'),v.partials,pct(v.negative_rate)]));
+ $('exit-rules').textContent='Запас '+pct(x.rules.buffer.buffer)+' от цены входа. На +1 R пробуем закрыть половину с учётом шага и минимума контракта, на +2 R переносим стоп на +1 R. Для раннего и широкого трейлинга порог и дистанция умножаются на '+[x.rules.early,x.rules.wide].map(v=>v.activation+' / '+v.distance).join(' и ')+'. В выборке до 200 последних групп на каждое направление стратегии. Используются только завершённые ранее группы. Автоматического допуска в действующее сравнение нет.';
+ $('exit-skips').textContent='Исключено групп — '+(Object.entries(x.skipped).map(([k,v])=>k+' '+v).join(', ')||'0');
+ const cols=['signals','eligible','chosen','executable_shadow','executable','fill','closed'];
+ const heads=['Сигналы','После фильтров','Выбрано','Теневые заявки','Заявки счёта','Исполнено','Закрыто'];
+ cells('exit-funnel',['Стратегия',...heads,'Частые причины пропуска'],x.strategies.map(a=>{
+   const rows=x.funnel.filter(v=>v.strategy===a);
+   const reasons=Object.entries(x.reasons[a]||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' ('+v+')').join(' · ');
+   return [a,...cols.map(c=>rows.reduce((n,r)=>n+(r[c]||0),0)),reasons||'—'];
+ }));
+ cells('exit-groups',['Стратегия','Сторона','Режим',...heads],x.funnel.map(r=>[r.strategy,r.side==='Buy'?'Long':'Short',r.regime,...cols.map(c=>r[c]||0)]));
+ $('exit-forward').textContent='Теневой адаптер оценивает выходы после '+x.target+' независимых групп на направление. Парных сравнений на новых входах — '+x.paired+', других сигналов выбрано — '+x.changed+', разница '+(x.paired?f(x.advantage)+' R':'—')+'.';
+ cells('exit-advice',['Пара','Основной выбор','Теневой выбор','Сторона','Правило','N','Нижняя граница улучшения, R'],Object.entries(x.ranked).map(([s,r])=>[s,r.baseline,r.strategy,r.side==='Buy'?'Long':'Short',names[r.rule],r.n,r.edge?f(r.edge):'—']));
+}
+
 let selfBusy=false;
 async function loadSelf(){
  if(selfBusy)return;
@@ -710,7 +756,8 @@ async function loadSelf(){
  const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
  const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
  try{
-  const [pairs,e,l,d,p,ex]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio'].map(x=>requestOps(x)));
+  const [pairs,e,l,d,p,ex,study]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study'].map(x=>x==='exit-study'?requestOps(x).catch(()=>null):requestOps(x)));
+  renderExitStudy(study);
   const m=l.ml;
   const n=l.progress||m;
   cells('learn-executions',['Портфель','Стратегия','Сторона','Режим','N','В плюсе','PnL, USDT'],ex.map(x=>[roles[x.book],x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net)]));

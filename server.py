@@ -20,6 +20,7 @@ import base64
 import secrets
 import sys
 import adaptive
+import exit_study
 import psutil
 import market
 import risk
@@ -34,7 +35,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.0.1-paper"
+VERSION = "v15.1.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -1083,6 +1084,7 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None, account=None)
     paper_engine = engine_for(account)
     if now is None:
         now = time.time()
+    trigger = px
     px = market_price(px, "Sell" if pos["side"] == "Buy" else "Buy")
     net, gross, exit_comm = paper_engine.close_position(
         pos["side"],
@@ -1098,6 +1100,25 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None, account=None)
     net -= funding
     paper_engine.balance -= funding
     meta["net_r"] = net / meta["risk"] if meta.get("risk") else None
+    if reason in ("STOP_LOSS", "TRAILING_STOP", "BREAKEVEN_STOP"):
+        meta["stop_execution"] = dict(
+            ts=now,
+            trigger=trigger,
+            stop=pos["sl"],
+            fill=px,
+            rule=meta.get("stop_rule", reason),
+        )
+    if hasattr(state, "study") and getattr(state, "shadow", False):
+        state.study.capture(
+            "closed",
+            pos,
+            now,
+            net,
+            commission=exit_comm,
+            px=px,
+            reason=reason,
+            valid=not state.invalid,
+        )
     state.stats["total_pnl"] += net
     state.stats["daily_pnl"] += net
     state.stats["total_trades"] += 1
@@ -1123,7 +1144,15 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None, account=None)
         )
     state.sync_balance()
     if hasattr(state, "league"):
-        state.league.settle(state, pos, net, px, exit_comm, reason, now)
+        # Freeze the v15.0 shadow stop label consumed by CatBoost. The exit
+        # study and new trade cards record the precise rule independently.
+        label = reason
+        if getattr(state, "shadow", False) and "stop_execution" in meta:
+            favorable = (trigger - pos["entry_price"]) * (
+                1 if pos["side"] == "Buy" else -1
+            ) > 0
+            label = "TRAILING_STOP" if favorable else "STOP_LOSS"
+        state.league.settle(state, pos, net, px, exit_comm, label, now)
     if hasattr(state, "book_id"):
         del state.open_positions[key]
         return
@@ -1311,6 +1340,7 @@ async def lifespan(app):
             state.market.manual = True
         await rotate_pairs(CONFIG["symbols"])
         state.league = adaptive.League(sys.modules[__name__], state, time.time())
+        state.study = exit_study.Observer(state.league)
         feeds = [
             bybit_ws_handler(),
             refresh_frames(),
@@ -1337,6 +1367,8 @@ async def lifespan(app):
         state.save_stats()
         if hasattr(state, "league"):
             state.league.close()
+            if hasattr(state, "study"):
+                state.study.close()
         await close_http_session()
         state.db_conn.close()
 
@@ -1922,6 +1954,10 @@ def fill(po, now, frame, account=None):
         mtf5=frame["mtf"].get("5", ""),
         mtf15=frame["mtf"].get("15", ""),
     )
+    pos = state.open_positions[key]
+    pos["meta"].update(stop_rule="STOP_LOSS", stop_changed_at=now, stop_price=po.sl)
+    if hasattr(state, "study") and getattr(state, "shadow", False):
+        state.study.capture("opened", pos, now, frame["info"])
     state.sync_balance()
     state.save_stats()
 
@@ -2122,7 +2158,10 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask, account
     return None
 
 
-def manage_position(pos, px, atr, now):
+def manage_position(pos, px, atr, now, *, variant=None):
+    # The optional override is only passed on private study copies.
+    meta = pos.setdefault("meta", {})
+    previous = pos["sl"]
     symbol = pos["symbol"]
     side = pos["side"]
     entry = pos["entry_price"]
@@ -2160,6 +2199,10 @@ def manage_position(pos, px, atr, now):
         tact = get_param(symbol, "trail_activation_pct")
         tmult = get_param(symbol, "trail_atr_mult")
         tmin = get_param(symbol, "trail_min_pct")
+    if variant and tact < 100:
+        tact *= variant.get("activation", 1)
+        tmult *= variant.get("distance", 1)
+        tmin *= variant.get("distance", 1)
     grace = now - pos["timestamp"] < get_param(symbol, "grace_seconds")
     slip = CONFIG["slippage_bps"] / 10000
     rate = CONFIG["commission_taker"]
@@ -2169,7 +2212,18 @@ def manage_position(pos, px, atr, now):
     else:
         bep = (entry - entry_fee) / ((1 + slip) * (1 + rate))
     if not grace and be > 0 and prof >= be and prof > abs(bep - entry) / entry:
-        pos["sl"] = max(pos["sl"], bep) if side == "Buy" else min(pos["sl"], bep)
+        target = bep
+        if variant and variant.get("buffer"):
+            sign = 1 if side == "Buy" else -1
+            adjusted = bep + sign * entry * variant["buffer"]
+            if sign * (px - adjusted) > 0:
+                target = adjusted
+        pos["sl"] = max(pos["sl"], target) if side == "Buy" else min(pos["sl"], target)
+        if pos["sl"] != previous:
+            meta.update(
+                stop_rule="BREAKEVEN_STOP", stop_changed_at=now, stop_price=pos["sl"]
+            )
+    previous = pos["sl"]
     min_trail_profit = abs(bep - entry) / entry * 1.5
     if (
         not grace
@@ -2183,14 +2237,20 @@ def manage_position(pos, px, atr, now):
         pos["sl"] = (
             max(pos["sl"], cand, bep) if side == "Buy" else min(pos["sl"], cand, bep)
         )
+        if pos["sl"] != previous:
+            meta.update(
+                stop_rule="BREAKEVEN_STOP" if pos["sl"] == bep else "TRAILING_STOP",
+                stop_changed_at=now,
+                stop_price=pos["sl"],
+            )
     if side == "Buy":
         if px <= pos["sl"]:
-            return "TRAILING_STOP" if prof > 0 else "STOP_LOSS"
+            return meta.get("stop_rule", "TRAILING_STOP" if prof > 0 else "STOP_LOSS")
         if pos["tp"] > 0 and px >= pos["tp"]:
             return "TAKE_PROFIT"
     else:
         if px >= pos["sl"]:
-            return "TRAILING_STOP" if prof > 0 else "STOP_LOSS"
+            return meta.get("stop_rule", "TRAILING_STOP" if prof > 0 else "STOP_LOSS")
         if pos["tp"] > 0 and px <= pos["tp"]:
             return "TAKE_PROFIT"
     ts = pos.get("time_stop") or get_param(symbol, "time_stop_seconds")
@@ -2506,6 +2566,7 @@ def guard_account(now, account=None):
 
 def tick(now):
     state.last_tick = now
+    event_offset = len(state.league.events) if hasattr(state, "study") else 0
     roll_day(now)
     guard_account(now)
     symbols = CONFIG["symbols"]
@@ -2542,6 +2603,8 @@ def tick(now):
             state.last_book.pop(symbol, None)
     state.save_stats()
     if hasattr(state, "league"):
+        if hasattr(state, "study"):
+            state.study.capture("tick", now, event_offset)
         state.league.checkpoint(now)
     if now - state.last_snapshot >= 10:
         rows = [
@@ -2838,6 +2901,13 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
+@app.get("/api/exit-study")
+async def exit_study_api():
+    if not hasattr(state, "study"):
+        raise HTTPException(409, "Нужен виртуальный счёт Bybit")
+    return state.study.report()
 
 
 @app.get("/api/intelligence")

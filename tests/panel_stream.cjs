@@ -13,7 +13,7 @@ let socket;
 const errors = [];
 w.WebSocket = class { constructor() { socket = this; } };
 w.console.error = (...args) => errors.push(args);
-w.eval(find('script').textContent);
+w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows};');
 
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
@@ -34,6 +34,15 @@ function tick(i, side) {
 }
 
 try {
+  const {hRow,money,aggRows}=w.testView;
+  const cases=[['BTCUSDT',-.00110825729999,'-$0.0011'],['ALGOUSDT',-.002214159379,'-$0.0022'],['ENAUSDT',-.01317086735999,'-$0.0132']];
+  for(const [symbol,pnl,expected] of cases){
+    const row=hRow({symbol,pnl,qty:.001,entry_price:47000,exit_price:46900,margin_used:23.5,gross_pnl:.1,exit_reason:'TRAILING_STOP',timestamp:1,exit_timestamp:2});
+    assert(row.includes(expected)&&row.includes('Плечо: 2×')&&row.includes('TRAILING_STOP'));
+  }
+  assert.equal(aggRows(cases.map(([symbol,pnl])=>({symbol,pnl,gross_pnl:.09}))).be,3);
+  assert.equal(aggRows([{pnl:.00001},{pnl:-.00001}]).wr,50);
+  assert.equal(money(-.00001),'-＜$0.0001');
   tick(0, 'Sell');
   const badge = find('.m-bo');
   assert(badge.classList.contains('down'));
