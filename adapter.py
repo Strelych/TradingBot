@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 import analyzer
+import storage
 from runtime import DATA
 
 KN = DATA / "knowledge.db"
@@ -24,6 +25,7 @@ class Adapter:
 
     def _init(self):
         conn = sqlite3.connect(KN, check_same_thread=False)
+        storage.setup(conn)
         c = conn.cursor()
         c.execute("""CREATE TABLE IF NOT EXISTS adaptive_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts REAL,
             symbol TEXT,param TEXT,old TEXT,new TEXT,reason TEXT)""")
@@ -35,6 +37,7 @@ class Adapter:
             risk_mult REAL,reason TEXT,locked INT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS live_regime(symbol TEXT PRIMARY KEY,ts REAL,vol_rel REAL,
             trendiness REAL,wall_share REAL,atr_pct REAL,bo_active INT,bo_side TEXT)""")
+        c.execute("CREATE INDEX IF NOT EXISTS adaptive_time ON adaptive_log(ts)")
         conn.commit()
         return conn, c
 

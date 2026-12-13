@@ -15,6 +15,7 @@ import websockets
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
+import storage
 import adapter
 import analyzer
 import config_api
@@ -22,10 +23,12 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v13.1-paper"
-BRANCH = "feature/portable-paper-trader"
+VERSION = "v14.0-paper"
+BRANCH = "feature/v14-adaptive-engine"
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger("BotServer")
 
 CONFIG = {
@@ -299,15 +302,24 @@ class BotState:
                     "open_positions": {},
                 }
                 self.open_positions = self.stats["open_positions"]
-            self.db_cursor.execute("SELECT COUNT(*) FROM trades WHERE gross_pnl>0 AND pnl<=0")
-            self.breakeven_trades = self.db_cursor.fetchone()[0]
+            self.db_cursor.execute(
+                "SELECT COUNT(*) FROM trades WHERE gross_pnl>0 AND pnl<=0"
+            )
+            self.breakeven_trades = (
+                self.db_cursor.fetchone()[0]
+                + self.db_conn.execute(
+                    "SELECT coalesce(sum(be),0) FROM archive"
+                ).fetchone()[0]
+            )
         except sqlite3.Error:
             logger.exception("load_stats")
             raise
 
     def save_stats(self):
         # Pending orders are session-only. Their full reserves must be free on recovery.
-        cash = paper_engine.balance + sum(p.margin + p.commission for p in self.pending_orders)
+        cash = paper_engine.balance + sum(
+            p.margin + p.commission for p in self.pending_orders
+        )
         meta = json.dumps(
             dict(
                 day=str(self.current_trading_day),
@@ -318,7 +330,12 @@ class BotState:
                 paused=self.session_paused,
             )
         )
-        signature = (meta, cash, self.stats["total_trades"], json.dumps(self.open_positions))
+        signature = (
+            meta,
+            cash,
+            self.stats["total_trades"],
+            json.dumps(self.open_positions),
+        )
         if self.saved == signature:
             return
         with self.db_conn:
@@ -335,7 +352,9 @@ class BotState:
                     time.time(),
                 ),
             )
-            self.db_cursor.execute("INSERT OR REPLACE INTO runtime VALUES(1,?)", (meta,))
+            self.db_cursor.execute(
+                "INSERT OR REPLACE INTO runtime VALUES(1,?)", (meta,)
+            )
             save_open_positions()
         self.saved = signature
 
@@ -373,7 +392,8 @@ def eff_risk_mult(symbol, strat):
 def init_db():
     conn = sqlite3.connect(DATA / "market_data.db", check_same_thread=False)
     c = conn.cursor()
-    c.execute("PRAGMA journal_mode=WAL;")
+    storage.setup(conn)
+    storage.schema(conn)
     c.execute("""CREATE TABLE IF NOT EXISTS market_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp REAL,symbol TEXT,price REAL,imbalance REAL,signal TEXT,trend TEXT)""")
     c.execute("""CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT,timestamp REAL,
@@ -400,20 +420,29 @@ def init_db():
             c.execute(f"ALTER TABLE trades ADD COLUMN {name} REAL")
     c.execute("CREATE TABLE IF NOT EXISTS runtime(id INTEGER PRIMARY KEY,meta TEXT)")
     c.execute("CREATE INDEX IF NOT EXISTS trades_exit ON trades(exit_timestamp)")
-    c.execute("CREATE INDEX IF NOT EXISTS snapshots_time ON market_snapshots(timestamp)")
+    c.execute(
+        "CREATE INDEX IF NOT EXISTS snapshots_time ON market_snapshots(timestamp)"
+    )
     c.execute("SELECT COUNT(*) FROM session_stats")
     if c.fetchone()[0] == 0:
         c.execute(
             """INSERT INTO session_stats(id,initial_balance,current_balance,total_trades,winning_trades,
             losing_trades,total_pnl,daily_pnl,start_time,last_updated) VALUES(1,?,?,0,0,0,0,0,?,?)""",
-            (CONFIG["virtual_balance"], CONFIG["virtual_balance"], time.time(), time.time()),
+            (
+                CONFIG["virtual_balance"],
+                CONFIG["virtual_balance"],
+                time.time(),
+                time.time(),
+            ),
         )
     conn.commit()
     return conn, c
 
 
 async def init_http_session():
-    state.http_session = aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=10))
+    state.http_session = aiohttp.ClientSession(
+        trust_env=True, timeout=aiohttp.ClientTimeout(total=10)
+    )
 
 
 async def close_http_session():
@@ -490,7 +519,11 @@ def ema_trend(closes, period=20, band=0.001):
     for c in closes[1:]:
         e = (c - e) * (2 / (period + 1)) + e
     return (
-        "BULLISH" if closes[-1] > e * (1 + band) else "BEARISH" if closes[-1] < e * (1 - band) else "FLAT"
+        "BULLISH"
+        if closes[-1] > e * (1 + band)
+        else "BEARISH"
+        if closes[-1] < e * (1 - band)
+        else "FLAT"
     )
 
 
@@ -529,13 +562,20 @@ def publish_frame(symbol, info, bars):
     closes = [float(k[4]) for k in kl]
     atr = calc_atr(kl, CONFIG["atr_period"])
     atr_pct = atr / closes[-1]
-    sr = dict(atr=atr, atr_pct=atr_pct, closes=closes, min_atr_pct_abs=get_param(symbol, "min_atr_pct_abs"))
+    sr = dict(
+        atr=atr,
+        atr_pct=atr_pct,
+        closes=closes,
+        min_atr_pct_abs=get_param(symbol, "min_atr_pct_abs"),
+    )
     state.support_resistance[symbol] = sr
     history = state.atr_hist.setdefault(symbol, [])
     history.append(atr_pct)
     del history[:-288]
     mtf = {
-        tf: ema_trend([float(k[4]) for k in bars.get(tf, [])[:-1]], CONFIG["ema_period"])
+        tf: ema_trend(
+            [float(k[4]) for k in bars.get(tf, [])[:-1]], CONFIG["ema_period"]
+        )
         for tf in CONFIG["mtf_timeframes"]
     }
     bo = analyzer.breakout_state(
@@ -575,7 +615,12 @@ def publish_frame(symbol, info, bars):
 
 async def refresh_symbol(symbol):
     periods = sorted(set(CONFIG["mtf_timeframes"]) | {"1", "15", "60"})
-    limit = max(102, CONFIG["breakout_lookback"] + 2, CONFIG["atr_period"] + 2, CONFIG["ema_period"] + 1)
+    limit = max(
+        102,
+        CONFIG["breakout_lookback"] + 2,
+        CONFIG["atr_period"] + 2,
+        CONFIG["ema_period"] + 1,
+    )
     info = await get_symbol_info(symbol)
     if not info:
         return
@@ -612,7 +657,14 @@ async def demo_feed():
             mid = price(step)
             if step % 5 == 0 or symbol not in state.frames:
                 bars = [
-                    [j, price(j - 1), price(j) * 1.0012, price(j) * 0.9988, price(j), 10]
+                    [
+                        j,
+                        price(j - 1),
+                        price(j) * 1.0012,
+                        price(j) * 0.9988,
+                        price(j),
+                        10,
+                    ]
                     for j in range(step - 210, step + 1)
                 ]
                 frames = {tf: bars for tf in ["1", "15", *CONFIG["mtf_timeframes"]]}
@@ -627,12 +679,19 @@ async def demo_feed():
                     ]
                     for j in range(step - 630, step + 1, 3)
                 ]
-                publish_frame(symbol, dict(tick=0.001, qty_step=0.001, min_qty=0.001, min_value=5), frames)
+                publish_frame(
+                    symbol,
+                    dict(tick=0.001, qty_step=0.001, min_qty=0.001, min_value=5),
+                    frames,
+                )
             await process_bybit_message(
                 dict(
                     topic="orderbook.50." + symbol,
                     type="snapshot",
-                    data={"b": [[round(mid * 0.9999, 3), 20]], "a": [[round(mid * 1.0001, 3), 20]]},
+                    data={
+                        "b": [[round(mid * 0.9999, 3), 20]],
+                        "a": [[round(mid * 1.0001, 3), 20]],
+                    },
                 )
             )
             state.last_prices[symbol] = mid
@@ -763,7 +822,9 @@ class PaperTradingEngine:
     def cancel_order(self, margin, commission):
         self.balance += margin + commission
 
-    def close_position(self, side, entry, qty, price, margin, entry_commission, is_maker):
+    def close_position(
+        self, side, entry, qty, price, margin, entry_commission, is_maker
+    ):
         rate = CONFIG["commission_maker"] if is_maker else CONFIG["commission_taker"]
         exit_commission = qty * price * rate
         gross = (price - entry) * qty if side == "Buy" else (entry - price) * qty
@@ -787,7 +848,9 @@ def compute_size(symbol, entry, sl_distance, rm):
     )
     slip = CONFIG["slippage_bps"] / 10000
     rate = max(CONFIG["commission_taker"], CONFIG["commission_maker"])
-    loss = sl_distance + entry * rate + (entry + sl_distance) * (slip + (1 + slip) * rate)
+    loss = (
+        sl_distance + entry * rate + (entry + sl_distance) * (slip + (1 + slip) * rate)
+    )
     risk = balance * get_param(symbol, "max_risk_pct") * min(1, rm)
     return max(0, min(notional / entry, risk / loss))
 
@@ -800,9 +863,12 @@ async def apply_symbols(changes):
     old = set(state.orderbooks)
     new = set(changes["symbols"])
     if any(
-        has_position_for_symbol(x) or any(p.symbol == x for p in state.pending_orders) for x in old - new
+        has_position_for_symbol(x) or any(p.symbol == x for p in state.pending_orders)
+        for x in old - new
     ):
-        raise HTTPException(409, "Сначала закройте позиции и отмените заявки удаляемой пары")
+        raise HTTPException(
+            409, "Сначала закройте позиции и отмените заявки удаляемой пары"
+        )
     config_api.commit_config(changes)
     for x in new ^ old:
         state.frames.pop(x, None)
@@ -833,12 +899,18 @@ async def apply_symbols(changes):
         logger.info(f"➖ Пара удалена: {x}")
     if state.bybit_ws:
         try:
-            add = [f"orderbook.50.{x}" for x in new - old] + [f"publicTrade.{x}" for x in new - old]
-            rem = [f"orderbook.50.{x}" for x in old - new] + [f"publicTrade.{x}" for x in old - new]
+            add = [f"orderbook.50.{x}" for x in new - old] + [
+                f"publicTrade.{x}" for x in new - old
+            ]
+            rem = [f"orderbook.50.{x}" for x in old - new] + [
+                f"publicTrade.{x}" for x in old - new
+            ]
             if add:
                 await state.bybit_ws.send(json.dumps({"op": "subscribe", "args": add}))
             if rem:
-                await state.bybit_ws.send(json.dumps({"op": "unsubscribe", "args": rem}))
+                await state.bybit_ws.send(
+                    json.dumps({"op": "unsubscribe", "args": rem})
+                )
         except Exception as e:
             logger.error(f"WS resubscribe: {e}")
 
@@ -883,7 +955,9 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None):
         state.stats["winning_trades"] += 1
     else:
         state.stats["losing_trades"] += 1
-        state.cooldown_until[pos["symbol"]] = now + get_param(pos["symbol"], "loss_cooldown_seconds")
+        state.cooldown_until[pos["symbol"]] = now + get_param(
+            pos["symbol"], "loss_cooldown_seconds"
+        )
     if pos["strategy"] == "TREND":
         state.cooldown_until[pos["symbol"]] = max(
             state.cooldown_until.get(pos["symbol"], 0), (int(now // 3600) + 1) * 3600
@@ -1038,6 +1112,7 @@ async def lifespan(app):
     global state
     state = BotState()
     state.db_conn, state.db_cursor = init_db()
+    state.store = storage.Store(DATA)
     state.start_time = time.time()
     restore_account()
     adapter.adapter.start(state, CONFIG, get_param, config_api)
@@ -1046,7 +1121,10 @@ async def lifespan(app):
         feeds = [bybit_ws_handler(), refresh_frames()]
     else:
         feeds = [demo_feed()]
-    tasks = [asyncio.create_task(task) for task in [analysis_loop(), *feeds]]
+    tasks = [
+        asyncio.create_task(task)
+        for task in [analysis_loop(), state.store.run(), *feeds]
+    ]
     state.tasks = tasks
     try:
         yield
@@ -1077,7 +1155,10 @@ async def protect_controls(request: Request, call_next):
 
 @app.get("/healthz")
 async def health():
-    if any(t.done() for t in state.tasks) or time.time() - (state.last_tick or state.start_time) > 10:
+    if (
+        any(t.done() for t in state.tasks)
+        or time.time() - (state.last_tick or state.start_time) > 10
+    ):
         raise HTTPException(503, "engine stopped")
     return {"ok": True, "feed": FEED, "paper": True}
 
@@ -1089,6 +1170,8 @@ async def web_ui_route():
 
 @app.post("/api/trading/start")
 async def api_start():
+    if (DATA / "restore.json").exists():
+        raise HTTPException(409, "Нужен перезапуск")
     state.session_paused = False
     state.is_trading = True
     state.save_stats()
@@ -1131,7 +1214,11 @@ async def api_close_all():
         r = await api_close(key)
         if r["ok"]:
             n += 1
-    return {"ok": not state.open_positions, "closed": n, "remaining": len(state.open_positions)}
+    return {
+        "ok": not state.open_positions,
+        "closed": n,
+        "remaining": len(state.open_positions),
+    }
 
 
 @app.post("/api/cancel_pending/{oid}")
@@ -1147,9 +1234,12 @@ async def api_cancel(oid: int):
 
 @app.post("/api/reset")
 async def api_reset():
+    if state.open_positions:
+        raise HTTPException(409, "Закройте позиции")
     await api_stop()
+    storage.archive(state.db_conn, time.time() + 1)
     with state.db_conn:
-        for t in ["trades", "market_snapshots", "open_positions", "runtime"]:
+        for t in ["market_snapshots", "open_positions", "runtime"]:
             state.db_cursor.execute(f"DELETE FROM {t}")
         state.db_cursor.execute(
             """UPDATE session_stats SET initial_balance=?,current_balance=?,total_trades=0,winning_trades=0,
@@ -1218,7 +1308,9 @@ async def rollback(version: int):
     ).fetchone()
     if not row:
         raise HTTPException(404, "Версия не найдена")
-    config_api.commit_config({"pair_overrides": config_api.validated_pairs(json.loads(row[0]))})
+    config_api.commit_config(
+        {"pair_overrides": config_api.validated_pairs(json.loads(row[0]))}
+    )
     adapter.adapter.record_settings(f"Откат пар к v{version}")
     return {"ok": True}
 
@@ -1267,13 +1359,15 @@ async def api_analytics():
             "recommendation": rec,
             "rec_reason": reason,
             "breakout": bo,
-            "progress": min(100, int(100 * m.get("n", 0) / max(1, get_param(s, "min_sample")))),
+            "progress": min(
+                100, int(100 * m.get("n", 0) / max(1, get_param(s, "min_sample")))
+            ),
             "set": get_param(s, "strategy") or "AUTO",
             "active_strat": active_strategy(s),
         }
     cur = state.db_cursor
     cur.execute(
-        "SELECT substr(datetime(exit_timestamp,'unixepoch'),1,10),SUM(pnl) FROM trades GROUP BY 1 ORDER BY 1 DESC LIMIT 14"
+        "SELECT day,sum(net) FROM (SELECT date(exit_timestamp,'unixepoch') day,pnl net FROM trades UNION ALL SELECT day,net FROM daily_archive) GROUP BY day ORDER BY day DESC LIMIT 14"
     )
     daily = [{"date": r[0], "net": round(r[1], 2)} for r in cur.fetchall()]
     return {
@@ -1330,7 +1424,11 @@ async def process_bybit_message(message):
         return
     if "topic" not in message:
         return
-    topic, data, msg_type = message["topic"], message.get("data", {}), message.get("type", "delta")
+    topic, data, msg_type = (
+        message["topic"],
+        message.get("data", {}),
+        message.get("type", "delta"),
+    )
     if "orderbook" in topic:
         symbol = topic.split(".")[-1]
         if symbol not in state.orderbooks:
@@ -1339,8 +1437,12 @@ async def process_bybit_message(message):
         if msg_type != "snapshot" and not state.last_update_time.get(symbol):
             return
         if msg_type == "snapshot":
-            ob["bids"] = {float(p): float(v) for p, v in data.get("b", []) if float(v) > 0}
-            ob["asks"] = {float(p): float(v) for p, v in data.get("a", []) if float(v) > 0}
+            ob["bids"] = {
+                float(p): float(v) for p, v in data.get("b", []) if float(v) > 0
+            }
+            ob["asks"] = {
+                float(p): float(v) for p, v in data.get("a", []) if float(v) > 0
+            }
         else:
             for p, v in data.get("b", []):
                 pr, vo = float(p), float(v)
@@ -1355,7 +1457,9 @@ async def process_bybit_message(message):
                 else:
                     ob["asks"][pr] = vo
         stamp = time.time()
-        state.last_update_time[symbol] = min(stamp, float(message.get("ts", stamp * 1000)) / 1000)
+        state.last_update_time[symbol] = min(
+            stamp, float(message.get("ts", stamp * 1000)) / 1000
+        )
         state.ws_connected = True
     elif "publicTrade" in topic and data:
         state.last_prices[topic.split(".")[-1]] = float(data[-1].get("p", 0))
@@ -1375,7 +1479,8 @@ def fresh_book(symbol, now):
         and ob.get("bids")
         and ob.get("asks")
         and 0 < max(ob["bids"]) < min(ob["asks"])
-        and now - state.last_update_time.get(symbol, 0) <= CONFIG["data_stale_threshold"]
+        and now - state.last_update_time.get(symbol, 0)
+        <= CONFIG["data_stale_threshold"]
     )
 
 
@@ -1388,13 +1493,17 @@ def roll_day(now):
 
 
 def block_reason(symbol, now, spread, frame, active, fee=0):
+    if getattr(state, "store", None) and state.store.level >= 90:
+        return "недостаточно места"
     if not state.is_trading:
         return "входы выключены"
     if not frame or now - frame["ts"] > 60:
         return "нет свежих свечей или параметров контракта"
     if active == "OFF" or eff_risk_mult(symbol, active) <= 0:
         return (
-            adapter.adapter.last_decision.get(symbol, {}).get("reason", "стратегия выключена")
+            adapter.adapter.last_decision.get(symbol, {}).get(
+                "reason", "стратегия выключена"
+            )
             if get_param(symbol, "strategy") == "AUTO"
             else "входы запрещены настройками"
         )
@@ -1402,7 +1511,9 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         return "пауза после выхода"
     if spread > CONFIG["max_spread_pct"]:
         return "широкий спред"
-    if datetime.fromtimestamp(now, timezone.utc).hour in get_param(symbol, "trading_hours_blacklist"):
+    if datetime.fromtimestamp(now, timezone.utc).hour in get_param(
+        symbol, "trading_hours_blacklist"
+    ):
         return "запрещённый час UTC"
     if len(state.open_positions) >= CONFIG["max_open_positions"]:
         return "лимит позиций"
@@ -1411,7 +1522,10 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         and state.daily_trades + len(state.open_positions) >= CONFIG["max_daily_trades"]
     ):
         return "лимит сделок"
-    if CONFIG["max_daily_commission"] and state.daily_commission + fee >= CONFIG["max_daily_commission"]:
+    if (
+        CONFIG["max_daily_commission"]
+        and state.daily_commission + fee >= CONFIG["max_daily_commission"]
+    ):
         return "лимит комиссий"
     if CONFIG["daily_loss_halt_pct"]:
         unsettled = sum(min(0, p["current_pnl"] or 0) for p in quote_positions(now))
@@ -1425,7 +1539,11 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
     if active == "WALL":
         if frame["sr"]["atr_pct"] < get_param(symbol, "min_atr_pct_abs"):
             return "недостаточный ATR"
-        if not CONFIG["min_atr_rel"] <= frame["reg"]["vol_rel"] <= CONFIG["max_atr_rel"]:
+        if (
+            not CONFIG["min_atr_rel"]
+            <= frame["reg"]["vol_rel"]
+            <= CONFIG["max_atr_rel"]
+        ):
             return "волатильность вне диапазона"
     return None
 
@@ -1471,15 +1589,23 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         return "сторона запрещена"
     if not sig.market and len(state.pending_orders) >= CONFIG["max_pending_orders"]:
         return "лимит заявок"
-    if len(state.pending_orders) + len(state.open_positions) >= CONFIG["max_open_positions"]:
+    if (
+        len(state.pending_orders) + len(state.open_positions)
+        >= CONFIG["max_open_positions"]
+    ):
         return "нет свободных мест"
     if sig.level and (
         f"{symbol}#G{sig.level}" in state.open_positions
-        or any(p.symbol == symbol and p.grid_level == sig.level for p in state.pending_orders)
+        or any(
+            p.symbol == symbol and p.grid_level == sig.level
+            for p in state.pending_orders
+        )
     ):
         return "уровень занят"
     info = frame["info"]
-    entry = market_price(sig.entry, sig.side) if sig.market else round_tick(sig.entry, info)
+    entry = (
+        market_price(sig.entry, sig.side) if sig.market else round_tick(sig.entry, info)
+    )
     if not sig.market and (entry >= ask if sig.side == "Buy" else entry <= bid):
         return "лимит пересекает спред"
     sl = round_tick(sig.sl, info)
@@ -1489,16 +1615,31 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         rounded = round_tick(tp_to_round(tp, sig.side), info)
         if abs(rounded - tp) < abs(tp - entry) * 0.1:
             tp = rounded
-    if not (0 < sl < bid and entry > sl and tp > entry if long else 0 < tp < entry < sl and ask < sl):
+    if not (
+        0 < sl < bid and entry > sl and tp > entry
+        if long
+        else 0 < tp < entry < sl and ask < sl
+    ):
         return "неверные SL/TP"
     fee_rate = CONFIG["commission_taker" if sig.market else "commission_maker"]
     target = market_price(tp, "Sell" if long else "Buy")
-    gain = (target - entry) * (1 if long else -1) - entry * fee_rate - target * CONFIG["commission_taker"]
+    gain = (
+        (target - entry) * (1 if long else -1)
+        - entry * fee_rate
+        - target * CONFIG["commission_taker"]
+    )
     stop_exit = market_price(sl, "Sell" if long else "Buy")
-    loss = abs(entry - stop_exit) + entry * fee_rate + stop_exit * CONFIG["commission_taker"]
+    loss = (
+        abs(entry - stop_exit)
+        + entry * fee_rate
+        + stop_exit * CONFIG["commission_taker"]
+    )
     if gain <= 0:
         return "цель не покрывает издержки"
-    if active in ("TREND", "BREAKOUT", "WALL", "SWING") and gain < loss * CONFIG["min_reward_risk"]:
+    if (
+        active in ("TREND", "BREAKOUT", "WALL", "SWING")
+        and gain < loss * CONFIG["min_reward_risk"]
+    ):
         return "недостаточная цель после издержек"
     rm = eff_risk_mult(symbol, active)
     if active == "SWING":
@@ -1512,7 +1653,11 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     blocked = block_reason(symbol, now, spread, frame, active, qty * entry * fee_rate)
     if blocked:
         return blocked
-    reserve = paper_engine.place_market_order if sig.market else paper_engine.place_limit_order
+    reserve = (
+        paper_engine.place_market_order
+        if sig.market
+        else paper_engine.place_limit_order
+    )
     order = reserve(symbol, sig.side, qty, entry)
     if not order:
         return "недостаточно средств"
@@ -1592,10 +1737,18 @@ def manage_position(pos, px, atr, now):
     if not grace and be > 0 and prof >= be and prof > abs(bep - entry) / entry:
         pos["sl"] = max(pos["sl"], bep) if side == "Buy" else min(pos["sl"], bep)
     min_trail_profit = abs(bep - entry) / entry * 1.5
-    if not grace and tact < 100 and prof >= tact and atr > 0 and prof >= min_trail_profit:
+    if (
+        not grace
+        and tact < 100
+        and prof >= tact
+        and atr > 0
+        and prof >= min_trail_profit
+    ):
         td = max(px * tmin, atr * tmult)
         cand = round_price(px - td) if side == "Buy" else round_price(px + td)
-        pos["sl"] = max(pos["sl"], cand, bep) if side == "Buy" else min(pos["sl"], cand, bep)
+        pos["sl"] = (
+            max(pos["sl"], cand, bep) if side == "Buy" else min(pos["sl"], cand, bep)
+        )
     if side == "Buy":
         if px <= pos["sl"]:
             return "TRAILING_STOP" if prof > 0 else "STOP_LOSS"
@@ -1679,7 +1832,10 @@ def process_tick(symbol, now):
             or get_param(symbol, "allowed_side") not in ("BOTH", po.side)
             or block_reason(symbol, now, spread, frame, active, po.commission)
             or total_notional() > CONFIG["max_total_notional"]
-            or (po.strategy == "GRID" and (frame["trend"] == "BEARISH" or frame["bo"]["active"]))
+            or (
+                po.strategy == "GRID"
+                and (frame["trend"] == "BEARISH" or frame["bo"]["active"])
+            )
         ):
             cancel(po)
         elif ask <= po.price if po.side == "Buy" else bid >= po.price:
@@ -1689,14 +1845,18 @@ def process_tick(symbol, now):
             closed = manage_exits(symbol, now, frame, bid, ask) or closed
     if closed:
         reason = "выход из позиции"
-    if has_position_for_symbol(symbol) and (active != "GRID" or not CONFIG["allow_grid_with_position"]):
+    if has_position_for_symbol(symbol) and (
+        active != "GRID" or not CONFIG["allow_grid_with_position"]
+    ):
         reason = "позиция открыта"
     if any(p.symbol == symbol for p in state.pending_orders):
         reason = "заявка в стакане"
     if not reason:
         reason = "ожидание сигнала"
         for sig in signals(active, CONFIG, bid, ask, frame, imbalance, counter, walls):
-            rejection = submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask)
+            rejection = submit(
+                symbol, active, sig, now, frame, spread, imbalance, bid, ask
+            )
             if rejection:
                 if result["signal"] == "HOLD":
                     reason = rejection
@@ -1741,7 +1901,8 @@ def quote_positions(now):
             current = max(ob["bids"]) if long else min(ob["asks"])
             exit_px = market_price(current, "Sell" if long else "Buy")
             net = (
-                (exit_px - p["entry_price"]) * (1 if long else -1) - exit_px * CONFIG["commission_taker"]
+                (exit_px - p["entry_price"]) * (1 if long else -1)
+                - exit_px * CONFIG["commission_taker"]
             ) * p["qty"] - p["entry_commission"]
         positions.append(
             dict(
@@ -1765,7 +1926,10 @@ def market_health(now):
         ws_connected=state.ws_connected,
         fresh=sum(fresh_book(s, now) for s in CONFIG["symbols"]),
         symbols=len(CONFIG["symbols"]),
-        frames=sum(s in state.frames and now - state.frames[s]["ts"] <= 60 for s in CONFIG["symbols"]),
+        frames=sum(
+            s in state.frames and now - state.frames[s]["ts"] <= 60
+            for s in CONFIG["symbols"]
+        ),
         last_tick_age=round(now - (state.last_tick or state.start_time), 2),
         uptime_sec=int(now - state.start_time),
         loop_errors=state.loop_errors,
@@ -1796,12 +1960,20 @@ def tick(now):
             for s, b in state.last_book.items()
             if b.get("price")
         ]
-        with state.db_conn:
-            state.db_cursor.executemany(
-                "INSERT INTO market_snapshots(timestamp,symbol,price,imbalance,signal,trend) VALUES(?,?,?,?,?,?)",
+        if hasattr(state, "store"):
+            state.store.offer(
                 rows,
+                (
+                    int(now),
+                    state.stats["initial_balance"] + state.stats["total_pnl"],
+                    0,
+                ),
+                [
+                    (now, s, json.dumps(b, ensure_ascii=False))
+                    for s, b in state.last_book.items()
+                    if b.get("signal") != "HOLD"
+                ],
             )
-            state.db_cursor.execute("DELETE FROM market_snapshots WHERE timestamp<?", (now - 7 * 86400,))
         state.last_snapshot = now
 
 
@@ -1842,7 +2014,9 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             await websocket.send_text(await queue.get())
 
-    await websocket.send_json(dict(type="state", is_trading=state.is_trading, stats=state.stats))
+    await websocket.send_json(
+        dict(type="state", is_trading=state.is_trading, stats=state.stats)
+    )
     sender = asyncio.create_task(send_ticks())
     try:
         while True:
@@ -1865,7 +2039,9 @@ async def get_status():
     # SL-бюджет (PR4 2.8)
     now = time.time()
     t0 = now - 72 * 3600
-    state.db_cursor.execute("SELECT exit_reason FROM trades WHERE exit_timestamp>=?", (t0,))
+    state.db_cursor.execute(
+        "SELECT exit_reason FROM trades WHERE exit_timestamp>=?", (t0,)
+    )
     reasons = [r[0] for r in state.db_cursor.fetchall()]
     tp_count = sum(1 for r in reasons if r == "TAKE_PROFIT")
     sl_count = sum(1 for r in reasons if r == "STOP_LOSS")
@@ -1874,7 +2050,9 @@ async def get_status():
     stats_copy = dict(state.stats)
     stats_copy["sl_budget"] = {"tp": tp_count, "sl": sl_count, "budget": sl_budget}
 
-    stats_copy.update(daily_trades=state.daily_trades, daily_commission=state.daily_commission)
+    stats_copy.update(
+        daily_trades=state.daily_trades, daily_commission=state.daily_commission
+    )
     return {
         "is_trading": state.is_trading,
         "symbols": CONFIG["symbols"],
@@ -1900,39 +2078,71 @@ async def get_version():
 
 
 @app.get("/api/trades")
-async def get_trades(limit: int = 1000):
-    try:
-        state.db_cursor.execute(
-            """SELECT timestamp,symbol,side,entry_price,exit_price,qty,pnl,exit_reason,
-            entry_trend,exit_timestamp,initial_tp,initial_sl,margin_used,gross_pnl,wall_price,strategy,mfe,mae
-            FROM trades ORDER BY id DESC LIMIT ?""",
-            (limit,),
-        )
-        return [
-            {
-                "timestamp": r[0],
-                "symbol": r[1],
-                "side": r[2],
-                "entry_price": r[3],
-                "exit_price": r[4],
-                "qty": r[5],
-                "pnl": r[6],
-                "exit_reason": r[7],
-                "entry_trend": r[8],
-                "exit_timestamp": r[9],
-                "initial_tp": r[10],
-                "initial_sl": r[11],
-                "margin_used": r[12],
-                "gross_pnl": r[13],
-                "wall_price": r[14],
-                "strategy": r[15],
-                "mfe": r[16],
-                "mae": r[17],
-            }
-            for r in state.db_cursor.fetchall()
-        ]
-    except Exception:
-        return []
+async def get_trades(limit: int = 1000, before: int = 2**63 - 1):
+    return storage.history(state.db_conn, min(5000, max(1, limit)), before)
+
+
+@app.get("/api/storage/status")
+async def storage_status():
+    return state.store.status()
+
+
+@app.get("/api/storage/retention")
+async def retention():
+    return dict(
+        days=storage.RETENTION,
+        archive_days=90,
+        keep_trades=True,
+        budget_gb=storage.BUDGET,
+    )
+
+
+@app.get("/api/storage/history")
+async def storage_history():
+    return state.db_conn.execute(
+        "SELECT * FROM maintenance ORDER BY ts DESC LIMIT 2016"
+    ).fetchall()
+
+
+@app.post("/api/storage/cleanup/preview")
+async def preview():
+    return await asyncio.to_thread(state.store.check, True)
+
+
+@app.post("/api/storage/cleanup")
+async def cleanup():
+    return dict(ok=True, status=await asyncio.to_thread(state.store.check, False, True))
+
+
+@app.get("/api/backups")
+async def backups():
+    return storage.list_backups(DATA)
+
+
+@app.post("/api/backups/create")
+async def create_backup():
+    def run():
+        with state.store.lock:
+            return state.store.create_backup()
+
+    return dict(ok=True, name=await asyncio.to_thread(run))
+
+
+@app.post("/api/backups/restore/{name}")
+async def restore(name: str):
+    if name not in storage.list_backups(DATA):
+        raise HTTPException(404, "Не найдено")
+    if state.is_trading or state.open_positions:
+        raise HTTPException(409, "Сначала остановите входы и закройте позиции")
+
+    def stage():
+        with state.store.lock:
+            storage.verify(DATA / "backups" / name)
+            state.store.create_backup()
+            storage.atomic(DATA / "restore.json", json.dumps(dict(name=name)).encode())
+
+    await asyncio.to_thread(stage)
+    return dict(ok=True, restart_required=True)
 
 
 if __name__ == "__main__":

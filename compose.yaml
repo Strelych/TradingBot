@@ -2,6 +2,11 @@ services:
   bot:
     build: .
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     ports:
       - "127.0.0.1:${BOT_PORT:-8765}:8765"
     environment:
