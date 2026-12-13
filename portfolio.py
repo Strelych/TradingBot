@@ -37,13 +37,28 @@ def packed(folder):
                 yield list(row)
 
 
-def replay(bot, series, strategy):
+def replay(bot, series, strategy, contracts=None, funding=None):
+    from research import STRATEGIES
+    from adaptive import estimate
+    from collections import defaultdict, deque
+    from signals import signals
+
+    contracts = contracts or {}
+    funding = funding or {}
+    records = defaultdict(lambda: deque(maxlen=2000))
+    fences = {}
+    last_id = 0
+    auto = strategy == "AUTO"
+
     cfg = bot.CONFIG
     cfg.update(symbols=list(series), strategy=strategy, pair_overrides={})
+    bot.paper_engine = bot.PaperTradingEngine(cfg["virtual_balance"])
     bot.state = st = bot.BotState()
     st.db_conn, st.db_cursor = bot.init_db()
     st.ws_connected = st.is_trading = True
-    groups = {s: {tf: Bars(int(tf)) for tf in ["1", "5", "15", "60"]} for s in series}
+    groups = {
+        s: {tf: Bars(int(tf)) for tf in ["1", "5", "15", "60", "240"]} for s in series
+    }
     peak = cfg["virtual_balance"]
     dd = 0
     count = 0
@@ -56,13 +71,57 @@ def replay(bot, series, strategy):
             st.orderbooks[s] = dict(bids={o * (1 - half): 1}, asks={o * (1 + half): 1})
             if len(groups[s]["60"].closed) < 50:
                 continue
-            info = dict(tick=1e-8, qty_step=1e-6, min_qty=1e-6, min_value=5)
+            info = contracts.get(
+                s, dict(tick=1e-8, qty_step=1e-6, min_qty=1e-6, min_value=5)
+            )
+            for pos in st.open_positions.values():
+                if pos["symbol"] == s and ts in funding.get(s, {}):
+                    m = pos["meta"]
+                    m["funding"] = (
+                        m.get("funding", 0)
+                        + (1 if pos["side"] == "Buy" else -1)
+                        * pos["qty"]
+                        * o
+                        * funding[s][ts]
+                    )
             bot.publish_frame(
                 s, info, {tf: [*g.closed, None] for tf, g in groups[s].items()}, ts
             )
             st.frames[s]["available"] = groups[s]["1"].closed[-1][5] * 0.01
         bot.guard_account(ts)
-        for s in sorted(st.frames):
+        order = sorted(st.frames)
+        if auto:
+            scored = []
+            for s in order:
+                ob = st.orderbooks[s]
+                bid, ask = max(ob["bids"]), min(ob["asks"])
+                frame = st.frames[s]
+                choices = []
+                for a in STRATEGIES:
+                    if a == "WALL" or (a == "BREAKOUT" and not cfg["auto_breakout"]):
+                        continue
+                    for sig in signals(a, cfg, bid, ask, frame, 0, 0, []):
+                        hist = records[a, sig.side]
+                        score = estimate(hist, ts, s, "bars")
+                        # Exploration is confined to this replay and uses past exits only.
+                        if len(hist) < 100 or score["lower"] > 0:
+                            choices.append(
+                                (
+                                    score["lower"]
+                                    if len(hist) >= 100
+                                    else -0.1 - len(hist) / 1000,
+                                    a,
+                                )
+                            )
+                rank, a = max(choices, default=(-10, "OFF"))
+                pending = next((p for p in st.pending_orders if p.symbol == s), None)
+                bot.adapter.adapter.last_decision[s] = {
+                    "strategy": pending.strategy if pending else a
+                }
+                bot.adapter.adapter.canary[s] = 1
+                scored.append((rank, s))
+            order = [s for _, s in sorted(scored, reverse=True)]
+        for s in order:
             bot.process_tick(s, ts)
         for s, row in rows.items():
             _, o, h, l, c, v = row
@@ -83,6 +142,14 @@ def replay(bot, series, strategy):
                 )
             for g in groups[s].values():
                 g.add(row)
+        if auto:
+            for last_id, a, d, s, t, e, meta in st.db_conn.execute(
+                "SELECT id,strategy,side,symbol,timestamp,exit_timestamp,meta FROM trades WHERE id>? ORDER BY id",
+                (last_id,),
+            ):
+                if t >= fences.get((a, d), 0):
+                    records[a, d].append((e, s, "bars", json.loads(meta)["net_r"]))
+                    fences[a, d] = e
         equity = (
             cfg["virtual_balance"]
             + st.stats["total_pnl"]
@@ -114,7 +181,10 @@ def replay(bot, series, strategy):
         max_dd_close=dd,
         by_side=by_side,
         admissible=False,
-        missing=["membership", "historical depth", "funding", "contract history"],
+        missing=["membership", "historical depth", "contract history"]
+        + ([] if funding else ["funding"]),
+        evidence="research only; synthetic spread, volume proxy, no WALL",
+        samples={f"{a}:{d}": len(r) for (a, d), r in records.items()},
     )
 
 
@@ -124,7 +194,15 @@ if __name__ == "__main__":
     p.add_argument(
         "--strategy",
         default="TREND",
-        choices=["TREND", "BREAKOUT", "SWING", "GRID", "PULLBACK", "MEAN_REVERSION"],
+        choices=[
+            "AUTO",
+            "TREND",
+            "BREAKOUT",
+            "SWING",
+            "GRID",
+            "PULLBACK",
+            "MEAN_REVERSION",
+        ],
     )
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as root, ExitStack() as stack:

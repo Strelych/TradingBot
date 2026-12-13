@@ -1,0 +1,28 @@
+limit_req_zone $binary_remote_addr zone=viewer:1m rate=4r/s;
+server {
+    listen 443 ssl default_server;
+    server_name SERVER_IP;
+    server_tokens off;
+    ssl_certificate /etc/letsencrypt/live/tradingbot-ip/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/tradingbot-ip/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+    if ($host != SERVER_IP) { return 404; }
+    if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+    limit_req zone=viewer burst=20 nodelay;
+    limit_req_status 429;
+    auth_basic "TradingBot - Investor";
+    auth_basic_user_file /etc/nginx/tradingbot-view.htpasswd;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Frame-Options DENY always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" always;
+    root /opt/tradingbot-investor/site;
+    location = / { default_type text/html; try_files /index.html =404; }
+    location = /style.css { try_files $uri =404; }
+    location = /app.js { try_files $uri =404; }
+    location = /snapshot.json { default_type application/json; alias /run/tradingbot-view/snapshot.json; }
+    location / { return 404; }
+}

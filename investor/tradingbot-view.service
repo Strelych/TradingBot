@@ -1,0 +1,27 @@
+[Unit]
+Description=Export selected TradingBot paper metrics to a static JSON file
+After=docker.service
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=tradingbot-view
+RuntimeDirectoryMode=0755
+UMask=0022
+LoadCredential=panel:/var/lib/docker/volumes/tradingbot_bot-data/_data/bybit/.panel-password
+ExecStart=/usr/bin/python3 -IB /opt/tradingbot-investor/export.py
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+InaccessiblePaths=/var/lib/docker /etc/nginx /etc/letsencrypt
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

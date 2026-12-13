@@ -18,6 +18,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 import os
 import base64
 import secrets
+import sys
+import adaptive
 import psutil
 import market
 import risk
@@ -32,7 +34,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.8.1-paper"
+VERSION = "v15.0.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -395,7 +397,16 @@ class BotState:
 state = BotState()
 
 
-def has_position_for_symbol(symbol):
+def main_account():
+    return state
+
+
+def engine_for(account):
+    return account.engine if account is not None else paper_engine
+
+
+def has_position_for_symbol(symbol, account=None):
+    state = account if account is not None else main_account()
     return any(k == symbol or k.startswith(symbol + "#") for k in state.open_positions)
 
 
@@ -403,18 +414,20 @@ def has_plain_position(symbol):
     return symbol in state.open_positions
 
 
-def total_notional():
+def total_notional(account=None):
+    state = account if account is not None else main_account()
     return sum(p["notional"] for p in state.open_positions.values()) + sum(
         po.notional for po in state.pending_orders
     )
 
 
-def eff_risk_mult(symbol, strat):
+def eff_risk_mult(symbol, strat, account=None):
+    state = account if account is not None else main_account()
     if strat == "OFF":
         return 0.0
     v = get_param(symbol, "risk_mult")
     base = v if v is not None else 1.0
-    canary_val = adapter.adapter.canary.get(symbol)
+    canary_val = 1 if hasattr(state, "book_id") else adapter.adapter.canary.get(symbol)
     # Если канарейка=None (пара еще не оценена), используем 1.0
     # Если канарейка=0.0 (OFF), блокируем торговлю возвращая 0
     # Если канарейка в диапазоне (0,1], используем её для снижения риска
@@ -621,6 +634,11 @@ def publish_frame(symbol, info, bars, now=None):
     )
     state.support_resistance[symbol] = sr
     history = state.atr_hist.setdefault(symbol, [])
+    if (
+        history
+        and state.frames.get(symbol, {}).get("minute") == int(kl[-1][0]) // 60000
+    ):
+        history.pop()
     history.append(atr_pct)
     del history[:-288]
     mtf = {
@@ -658,6 +676,13 @@ def publish_frame(symbol, info, bars, now=None):
         ts=time.time() if now is None else now,
         sr=sr,
         mtf=mtf,
+        minute=int(kl[-1][0]) // 60000,
+        trends={
+            tf: ema_trend(
+                [float(k[4]) for k in bars.get(tf, [])[:-1]], CONFIG["ema_period"]
+            )
+            for tf in ("1", "5", "15", "60", "240")
+        },
         bo=bo,
         reg=reg,
         info=info,
@@ -667,7 +692,7 @@ def publish_frame(symbol, info, bars, now=None):
 
 
 async def refresh_symbol(symbol):
-    periods = sorted(set(CONFIG["mtf_timeframes"]) | {"1", "15", "60"})
+    periods = sorted(set(CONFIG["mtf_timeframes"]) | {"1", "5", "15", "60", "240"})
     limit = max(
         102,
         CONFIG["breakout_lookback"] + 2,
@@ -679,8 +704,10 @@ async def refresh_symbol(symbol):
         return
     bars = await asyncio.gather(*(get_klines(symbol, tf, limit) for tf in periods))
     now = time.time()
-    if all(len(group) >= 50 and now < int(group[-1][0]) / 1000 + int(tf)*60
-           for tf, group in zip(periods, bars)):
+    if all(
+        len(group) >= 50 and now < int(group[-1][0]) / 1000 + int(tf) * 60
+        for tf, group in zip(periods, bars)
+    ):
         publish_frame(symbol, info, dict(zip(periods, bars)))
 
 
@@ -898,15 +925,16 @@ class PaperTradingEngine:
 paper_engine = PaperTradingEngine(CONFIG["virtual_balance"])
 
 
-def compute_size(symbol, entry, sl_distance, rm):
+def compute_size(symbol, entry, sl_distance, rm, account=None):
     """Risk budget includes both fees and adverse execution at the stop."""
+    paper_engine = engine_for(account)
     balance = paper_engine.balance
     if min(entry, sl_distance, rm, balance) <= 0:
         return 0.0
     notional = min(
         balance * get_param(symbol, "margin_pct") * rm * CONFIG["leverage"],
         CONFIG["max_notional"],
-        CONFIG["max_total_notional"] - total_notional(),
+        CONFIG["max_total_notional"] - total_notional(account=account),
     )
     slip = CONFIG["slippage_bps"] / 10000
     rate = max(CONFIG["commission_taker"], CONFIG["commission_maker"])
@@ -953,6 +981,9 @@ async def apply_symbols(changes, automatic=False):
         return
     old = set(state.orderbooks)
     new = set(changes["symbols"])
+    if hasattr(state, "league") and automatic:
+        new.update(state.league.held())
+        changes["symbols"] = list(dict.fromkeys([*changes["symbols"], *sorted(new)]))
     if any(
         has_position_for_symbol(x) or any(p.symbol == x for p in state.pending_orders)
         for x in old - new
@@ -1045,7 +1076,9 @@ def settings_changed():
 config_api._state["on_change"] = settings_changed
 
 
-def finalize_close(key, pos, px, reason, is_maker=False, now=None):
+def finalize_close(key, pos, px, reason, is_maker=False, now=None, account=None):
+    state = account if account is not None else main_account()
+    paper_engine = engine_for(account)
     if now is None:
         now = time.time()
     px = market_price(px, "Sell" if pos["side"] == "Buy" else "Buy")
@@ -1087,6 +1120,11 @@ def finalize_close(key, pos, px, reason, is_maker=False, now=None):
             now + get_param(pos["symbol"], "breakout_cooldown_seconds"),
         )
     state.sync_balance()
+    if hasattr(state, "league"):
+        state.league.settle(state, pos, net, px, exit_comm, reason, now)
+    if hasattr(state, "book_id"):
+        del state.open_positions[key]
+        return
     state.db_cursor.execute(
         """INSERT INTO trades(timestamp,symbol,side,entry_price,exit_price,qty,pnl,exit_reason,
         entry_trend,status,exit_timestamp,initial_tp,initial_sl,margin_used,gross_pnl,wall_price,strategy,
@@ -1270,6 +1308,7 @@ async def lifespan(app):
         if not state.auto_pairs:
             state.market.manual = True
         await rotate_pairs(CONFIG["symbols"])
+        state.league = adaptive.League(sys.modules[__name__], state, time.time())
         feeds = [
             bybit_ws_handler(),
             refresh_frames(),
@@ -1294,6 +1333,8 @@ async def lifespan(app):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         state.save_stats()
+        if hasattr(state, "league"):
+            state.league.close()
         await close_http_session()
         state.db_conn.close()
 
@@ -1350,7 +1391,11 @@ async def api_start():
     return {"ok": True}
 
 
-def cancel(po):
+def cancel(po, account=None):
+    state = account if account is not None else main_account()
+    paper_engine = engine_for(account)
+    if hasattr(state, "league"):
+        state.league.order(state, po, "cancel")
     paper_engine.cancel_order(po.margin, po.commission)
     state.pending_orders.remove(po)
     state.sync_balance()
@@ -1397,15 +1442,15 @@ async def api_close_all():
 async def api_cancel(oid: int):
     for po in list(state.pending_orders):
         if po.order_id == oid:
-            paper_engine.cancel_order(po.margin, po.commission)
-            state.sync_balance()
-            state.pending_orders.remove(po)
+            cancel(po)
             return {"ok": True}
     return {"ok": False}
 
 
 @app.post("/api/reset")
 async def api_reset():
+    if state.guard.get("halted"):
+        raise HTTPException(409, "Сначала подтвердите возобновление после просадки")
     if state.open_positions:
         raise HTTPException(409, "Закройте позиции")
     if getattr(state, "restoring", False):
@@ -1664,7 +1709,10 @@ async def process_bybit_message(message):
         state.last_prices[symbol] = float(data[-1].get("p", 0))
 
 
-def active_strategy(symbol):
+def active_strategy(symbol, account=None):
+    state = account if account is not None else main_account()
+    if hasattr(state, "book_id"):
+        return state.picks.get(symbol, {}).get("strategy", "OFF")
     manual = get_param(symbol, "strategy")
     if manual != "AUTO":
         return manual
@@ -1683,7 +1731,8 @@ def fresh_book(symbol, now):
     )
 
 
-def roll_day(now):
+def roll_day(now, account=None):
+    state = account if account is not None else main_account()
     today = datetime.fromtimestamp(now, timezone.utc).date()
     if today != state.current_trading_day:
         state.current_trading_day = today
@@ -1697,13 +1746,22 @@ AWAITING_VALIDATION = "нет допуска по независимым дан�
 AWAITING_PRACTICE = "ожидание подходящего учебного сигнала"
 
 
-def block_reason(symbol, now, spread, frame, active, fee=0):
+def block_reason(symbol, now, spread, frame, active, fee=0, account=None):
+    state = account if account is not None else main_account()
     if (
         hasattr(state, "lab")
         and get_param(symbol, "strategy") == "AUTO"
         and not CONFIG["adaptive_enabled"]
     ):
         return "автоматический выбор выключен"
+    if hasattr(state, "league") and state.league.fault:
+        return "запись журнала остановлена"
+    if (
+        hasattr(state, "league")
+        and frame
+        and frame["reg"].get("regime", "uncertain") in research.UNSAFE
+    ):
+        return "опасный или неподтверждённый режим"
     if state.guard.get("stale"):
         return "нет оценки открытой позиции"
     if state.guard.get("halted") or state.guard.get("daily"):
@@ -1724,11 +1782,14 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         return "входы выключены"
     if not frame or now - frame["ts"] > 60:
         return "нет свежих свечей или параметров контракта"
-    if hasattr(state, "lab") and state.lab.winner(symbol, now).get("strategy") != active:
+    if (
+        hasattr(state, "lab")
+        and state.lab.winner(symbol, now).get("strategy") != active
+    ):
         if CONFIG["paper_exploration"] and get_param(symbol, "strategy") != "OFF":
             return AWAITING_PRACTICE
         return AWAITING_VALIDATION
-    if active == "OFF" or eff_risk_mult(symbol, active) <= 0:
+    if active == "OFF" or eff_risk_mult(symbol, active, account=account) <= 0:
         return (
             adapter.adapter.last_decision.get(symbol, {}).get(
                 "reason", "стратегия выключена"
@@ -1757,7 +1818,9 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
     ):
         return "лимит комиссий"
     if CONFIG["daily_loss_halt_pct"]:
-        unsettled = sum(min(0, p["current_pnl"] or 0) for p in quote_positions(now))
+        unsettled = sum(
+            min(0, p["current_pnl"] or 0) for p in quote_positions(now, account=account)
+        )
         floor = -state.stats["initial_balance"] * CONFIG["daily_loss_halt_pct"]
         if state.stats["daily_pnl"] + unsettled <= floor:
             return "дневной стоп"
@@ -1777,8 +1840,9 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
     return None
 
 
-def limit_fill(po, book, info):
+def limit_fill(po, book, info, account=None):
     """Allocate visible volume once per tick and release any unfilled reserve."""
+    paper_engine = engine_for(account)
     buy = po.side == "Buy"
     levels = book["asks" if buy else "bids"]
     prices = [
@@ -1815,10 +1879,13 @@ def limit_fill(po, book, info):
     return True
 
 
-def fill(po, now, frame):
+def fill(po, now, frame, account=None):
+    state = account if account is not None else main_account()
     key = po.symbol if not po.grid_level else f"{po.symbol}#G{po.grid_level}"
     if key in state.open_positions:
         raise RuntimeError("duplicate position")
+    if hasattr(state, "league"):
+        state.league.order(state, po, "fill", now)
     state.daily_commission += po.commission
     state.open_positions[key] = dict(
         symbol=po.symbol,
@@ -1852,14 +1919,18 @@ def fill(po, now, frame):
     state.save_stats()
 
 
-def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
+def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask, account=None):
+    state = account if account is not None else main_account()
+    paper_engine = engine_for(account)
     pick = state.lab.winner(symbol, now) if hasattr(state, "lab") else {}
     if hasattr(state, "lab") and pick.get("side") != sig.side:
         return "направление не подтверждено"
     practice = pick.get("lane") == "practice"
     if practice and not CONFIG["paper_exploration"]:
         return AWAITING_VALIDATION
-    if practice and not sig.market:
+    if hasattr(state, "league") and pick.get("level", sig.level) != sig.level:
+        return "другой уровень"
+    if practice and not sig.market and not getattr(state, "adaptive_policy", False):
         # Reserve slots for market signals instead of filling the book with one grid.
         if any(po.symbol == symbol for po in state.pending_orders):
             return "учебная заявка уже выставлена"
@@ -1926,12 +1997,12 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         and gain < loss * CONFIG["min_reward_risk"]
     ):
         return "недостаточная цель после издержек"
-    rm = eff_risk_mult(symbol, active)
+    rm = eff_risk_mult(symbol, active, account=account)
     if active == "SWING":
         rm *= CONFIG["swing_risk_mult"]
     if hasattr(state, "lab") and get_param(symbol, "adapter_mode") == "tight":
         rm *= 0.5
-    qty = compute_size(symbol, entry, abs(entry - sl), rm)
+    qty = compute_size(symbol, entry, abs(entry - sl), rm, account=account)
     if sig.level:
         qty /= CONFIG["grid_levels"]
         qty = min(
@@ -1948,10 +2019,17 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         "equity", state.stats["initial_balance"] + state.stats["total_pnl"]
     )
     fraction = risk.budget(
-        0.0 if practice else pick.get("lower", 0.1),
-        frame["reg"].get("vol_rel", 1), state.guard.get("dd", 0)
+        0.0 if practice else (pick.get("lower", 0.1) or 0.0),
+        frame["reg"].get("vol_rel", 1),
+        state.guard.get("dd", 0),
     )
-    fraction = min(fraction, get_param(symbol, "max_risk_pct")) * min(1, rm)
+    fraction = min(
+        fraction,
+        risk.adaptive_budget(state.guard.get("dd", 0)),
+        get_param(symbol, "max_risk_pct"),
+    ) * min(1, rm)
+    if hasattr(state, "league"):
+        fraction *= state.league.multiplier(state, active, sig.side)
     if sig.level:
         fraction /= CONFIG["grid_levels"]
     plan = risk.plan(
@@ -1966,15 +2044,18 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         fraction,
         get_param(symbol, "margin_pct"),
         CONFIG["leverage"],
-        exposures(),
+        exposures(account=account),
         getattr(getattr(state, "market", None), "returns", {}),
+        adaptive=True,
     )
     if not plan:
         return "лимит портфеля или изолированной маржи"
     qty = plan.pop("qty")
     if qty <= 0 or qty < info["min_qty"] or qty * entry < info.get("min_value", 0):
         return "ниже минимума контракта"
-    blocked = block_reason(symbol, now, spread, frame, active, qty * entry * fee_rate)
+    blocked = block_reason(
+        symbol, now, spread, frame, active, qty * entry * fee_rate, account=account
+    )
     if blocked:
         return blocked
     reserve = (
@@ -2006,13 +2087,17 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
         version=adapter.adapter.version,
         regime=frame["reg"].get("regime"),
         estimate=pick,
+        decision_time=now,
+        entry_friction=abs(entry - (bid + ask) / 2) if sig.market else 0,
     )
-    if pick.get("model"):
+    if hasattr(state, "league"):
+        state.league.link(state, po, pick, now)
+    if pick.get("model") and not hasattr(state, "book_id"):
         with state.db_conn:
             state.db_conn.execute(
                 "INSERT OR IGNORE INTO models_pinned VALUES(?)", (pick["model"],)
             )
-    if adapter.adapter.version:
+    if adapter.adapter.version and not hasattr(state, "book_id"):
         with state.db_conn:
             state.db_conn.execute(
                 "INSERT OR IGNORE INTO versions_pinned VALUES(?)",
@@ -2023,7 +2108,7 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     po.spread_pct = spread
     state.pending_id += 1
     if sig.market:
-        fill(po, now, frame)
+        fill(po, now, frame, account=account)
     else:
         state.pending_orders.append(po)
         state.sync_balance()
@@ -2107,7 +2192,8 @@ def manage_position(pos, px, atr, now):
     return None
 
 
-def manage_exits(symbol, now, frame, bid, ask):
+def manage_exits(symbol, now, frame, bid, ask, account=None):
+    state = account if account is not None else main_account()
     closed = False
     for key, pos in list(state.open_positions.items()):
         if pos["symbol"] != symbol:
@@ -2117,35 +2203,12 @@ def manage_exits(symbol, now, frame, bid, ask):
         px = bid if pos["side"] == "Buy" else ask
         reason = manage_position(pos, px, pos["atr"], now)
         if reason:
-            finalize_close(key, pos, px, reason, now=now)
+            finalize_close(key, pos, px, reason, now=now, account=account)
             closed = True
     return closed
 
 
-def process_tick(symbol, now):
-    active = active_strategy(symbol)
-    result = dict(
-        price=0,
-        signal="HOLD",
-        strat_set=get_param(symbol, "strategy"),
-        strat_active=active,
-        entry_state="blocked",
-        status="⏳ нет свежего стакана",
-        canary=0,
-    )
-    if not fresh_book(symbol, now):
-        state.imbalance_counters[symbol] = 0
-        wall_tracker.walls[symbol] = {}
-        for po in list(state.pending_orders):
-            if po.symbol == symbol:
-                cancel(po)
-        return result
-    book = state.orderbooks[symbol]
-    bid, ask = max(book["bids"]), min(book["asks"])
-    mid = (bid + ask) / 2
-    spread = (ask - bid) / mid
-    frame = state.frames.get(symbol)
-    closed = manage_exits(symbol, now, frame, bid, ask)
+def prepare_signal(symbol, now, book, bid, ask, frame):
     tb = sum(book["bids"][p] for p in sorted(book["bids"], reverse=True)[:5])
     ta = sum(book["asks"][p] for p in sorted(book["asks"])[:5])
     imbalance = (tb - ta) / (tb + ta) if tb + ta > 0 else 0
@@ -2178,9 +2241,41 @@ def process_tick(symbol, now):
             get_param(symbol, "strategy"),
         )
         adapter.adapter.evaluate(symbol, frame["reg"], frame["bo"])
-        active = active_strategy(symbol)
+    return imbalance, counter, walls
+
+
+def process_tick(symbol, now, account=None):
+    state = account if account is not None else main_account()
+    active = active_strategy(symbol, account=account)
+    result = dict(
+        price=0,
+        signal="HOLD",
+        strat_set=get_param(symbol, "strategy"),
+        strat_active=active,
+        entry_state="blocked",
+        status="⏳ нет свежего стакана",
+        canary=0,
+    )
+    if not fresh_book(symbol, now):
+        state.imbalance_counters[symbol] = 0
+        wall_tracker.walls[symbol] = {}
+        for po in list(state.pending_orders):
+            if po.symbol == symbol:
+                cancel(po, account=account)
+        return result
+    book = state.orderbooks[symbol]
+    bid, ask = max(book["bids"]), min(book["asks"])
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid
+    frame = state.frames.get(symbol)
+    closed = manage_exits(symbol, now, frame, bid, ask, account=account)
+    if hasattr(state, "league"):
+        imbalance, counter, walls = state.league.prepared[symbol]
+    else:
+        imbalance, counter, walls = prepare_signal(symbol, now, book, bid, ask, frame)
+        active = active_strategy(symbol, account=account)
         result["strat_active"] = active
-    reason = block_reason(symbol, now, spread, frame, active)
+    reason = block_reason(symbol, now, spread, frame, active, account=account)
     remaining = None
     for po in list(state.pending_orders):
         if po.symbol != symbol:
@@ -2195,8 +2290,10 @@ def process_tick(symbol, now):
             )
             or now - po.created_at >= timeout
             or get_param(symbol, "allowed_side") not in ("BOTH", po.side)
-            or block_reason(symbol, now, spread, frame, active, po.commission)
-            or total_notional() > CONFIG["max_total_notional"]
+            or block_reason(
+                symbol, now, spread, frame, active, po.commission, account=account
+            )
+            or total_notional(account=account) > CONFIG["max_total_notional"]
             or (
                 po.strategy == "GRID"
                 and (
@@ -2205,18 +2302,20 @@ def process_tick(symbol, now):
                 )
             )
         ):
-            cancel(po)
+            cancel(po, account=account)
         elif ask <= po.price if po.side == "Buy" else bid >= po.price:
             if hasattr(state, "market"):
                 if remaining is None:
                     remaining = {side: dict(levels) for side, levels in book.items()}
-                if not limit_fill(po, remaining, frame["info"]):
-                    cancel(po)
+                if not limit_fill(po, remaining, frame["info"], account=account):
+                    cancel(po, account=account)
                     continue
             state.pending_orders.remove(po)
-            fill(po, now, frame)
+            fill(po, now, frame, account=account)
             result["signal"] = po.side.upper()
-            closed = manage_exits(symbol, now, frame, bid, ask) or closed
+            closed = (
+                manage_exits(symbol, now, frame, bid, ask, account=account) or closed
+            )
     # Report the actual gate for this tick. A hypothetical order size cannot
     # distinguish a disabled strategy from insufficient funds.
     entry_state = "observing" if reason == AWAITING_VALIDATION else "blocked"
@@ -2225,7 +2324,7 @@ def process_tick(symbol, now):
     if closed:
         entry_state = "managed"
         reason = "выход из позиции"
-    if has_position_for_symbol(symbol) and (
+    if has_position_for_symbol(symbol, account=account) and (
         active != "GRID" or not CONFIG["allow_grid_with_position"]
     ):
         entry_state = "managed"
@@ -2233,12 +2332,21 @@ def process_tick(symbol, now):
     if any(p.symbol == symbol for p in state.pending_orders):
         entry_state = "managed"
         reason = "заявка в стакане"
-    if not reason:
+    if not reason and not getattr(state, "shadow", False):
         entry_state = "waiting"
         reason = "ожидание сигнала"
         for sig in signals(active, CONFIG, bid, ask, frame, imbalance, counter, walls):
             rejection = submit(
-                symbol, active, sig, now, frame, spread, imbalance, bid, ask
+                symbol,
+                active,
+                sig,
+                now,
+                frame,
+                spread,
+                imbalance,
+                bid,
+                ask,
+                account=account,
             )
             if rejection:
                 if result["signal"] == "HOLD":
@@ -2261,8 +2369,10 @@ def process_tick(symbol, now):
     )
     if frame:
         info = frame["info"]
-        rm = eff_risk_mult(symbol, active) if active != "OFF" else 0
-        calc = round_qty(compute_size(symbol, mid, mid * 0.01, rm), info)
+        rm = eff_risk_mult(symbol, active, account=account) if active != "OFF" else 0
+        calc = round_qty(
+            compute_size(symbol, mid, mid * 0.01, rm, account=account), info
+        )
         result.update(
             trend=frame["trend"],
             atr_pct=frame["sr"]["atr_pct"],
@@ -2276,7 +2386,8 @@ def process_tick(symbol, now):
     return result
 
 
-def quote_positions(now):
+def quote_positions(now, account=None):
+    state = account if account is not None else main_account()
     positions = []
     for key, p in state.open_positions.items():
         s = p["symbol"]
@@ -2347,7 +2458,8 @@ def heartbeat(now):
     return (int(now // 60) * 60, int(ready), state.loop_errors)
 
 
-def exposures():
+def exposures(account=None):
+    state = account if account is not None else main_account()
     return [
         (p["symbol"], p.get("meta", {}).get("risk", p["margin_used"]), p["margin_used"])
         for p in state.open_positions.values()
@@ -2357,14 +2469,16 @@ def exposures():
     ]
 
 
-def guard_account(now):
+def guard_account(now, account=None):
+    state = account if account is not None else main_account()
     if hasattr(state, "market"):
         for p in state.open_positions.values():
             risk.charge(p, state.market.metrics.get(p["symbol"]), now)
     before = state.guard.get("halted") or state.guard.get("daily")
-    risk.mark(state.stats, quote_positions(now), state.guard)
+    risk.mark(state.stats, quote_positions(now, account=account), state.guard)
     if (
         hasattr(state, "lab")
+        and not hasattr(state, "book_id")
         and not before
         and (state.guard.get("halted") or state.guard.get("daily"))
     ):
@@ -2378,7 +2492,7 @@ def guard_account(now):
         or state.guard.get("stale")
     ):
         for po in list(state.pending_orders):
-            cancel(po)
+            cancel(po, account=account)
 
 
 def tick(now):
@@ -2386,6 +2500,8 @@ def tick(now):
     roll_day(now)
     guard_account(now)
     symbols = CONFIG["symbols"]
+    if hasattr(state, "league"):
+        state.league.step(now, symbols)
     if hasattr(state, "lab"):
         symbols = sorted(
             symbols,
@@ -2395,6 +2511,8 @@ def tick(now):
     for symbol in symbols:
         try:
             state.last_book[symbol] = process_tick(symbol, now)
+            if hasattr(state, "league"):
+                state.league.decision(state, symbol, state.last_book[symbol])
         except sqlite3.Error:
             raise
         except Exception:
@@ -2404,6 +2522,8 @@ def tick(now):
             logger.exception("Ошибка по %s, входы приостановлены", symbol)
             state.last_book.pop(symbol, None)
     state.save_stats()
+    if hasattr(state, "league"):
+        state.league.checkpoint(now)
     if now - state.last_snapshot >= 10:
         rows = [
             (now, s, b["price"], b["imbalance"], b["signal"], b.get("trend", "UNKNOWN"))
@@ -2525,7 +2645,12 @@ async def get_version():
         cv = r[0] if r and r[0] is not None else 0
     except Exception:
         cv = 0
-    return {"version": VERSION, "config_version": cv, "branch": BRANCH, "revision": REVISION}
+    return {
+        "version": VERSION,
+        "config_version": cv,
+        "branch": BRANCH,
+        "revision": REVISION,
+    }
 
 
 @app.get("/api/trades")
@@ -2692,3 +2817,14 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
+@app.get("/api/intelligence")
+@app.get("/api/experiments")
+@app.get("/api/learning/status")
+@app.get("/api/decisions")
+@app.get("/api/performance")
+async def intelligence_api(request: Request):
+    if not hasattr(state, "league"):
+        raise HTTPException(409, "Самообучение доступно на данных Bybit")
+    return state.league.api(request.url.path.removeprefix("/api/"))

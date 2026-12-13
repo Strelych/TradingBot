@@ -1,0 +1,67 @@
+"""Run in a networkless disposable container, source volume mounted read-only."""
+
+import os
+import sqlite3
+import time
+import shutil
+import json
+from pathlib import Path
+from contextlib import closing
+
+source = Path("/source/bybit")
+root = Path("/tmp/upgrade/bybit")
+root.mkdir(parents=True)
+os.environ.update(BOT_FEED="bybit", BOT_DATA_DIR=str(root.parent))
+with (
+    closing(sqlite3.connect(f"file:{source}/market_data.db?mode=ro", uri=True)) as src,
+    closing(sqlite3.connect(root / "market_data.db")) as db,
+):
+    src.backup(db)
+    assert db.execute("pragma integrity_check").fetchone() == ("ok",)
+    old = db.execute(
+        "select initial_balance,total_pnl,total_trades from session_stats where id=1"
+    ).fetchone()
+    positions = db.execute("select count(*) from open_positions").fetchone()[0]
+shutil.copyfile(source / "config_override.json", root / "config_override.json")
+import server as bot
+import research
+import market
+import validation
+import adaptive
+import storage
+
+assert bot.DATA == root
+now = time.time()
+version=None
+for i in range(2):
+    st = bot.state = bot.BotState()
+    st.db_conn, st.db_cursor = bot.init_db()
+    bot.restore_account()
+    st.start_time = now
+    assert (
+        st.stats["initial_balance"],
+        st.stats["total_pnl"],
+        st.stats["total_trades"],
+    ) == old
+    assert len(st.open_positions) == positions
+    st.store = storage.Store(root)
+    st.market = market.Market(root, st.store)
+    st.lab = research.Lab(st.db_conn, st.market)
+    st.lab.signature = validation.signature(bot.CONFIG)
+    st.league = adaptive.League(bot, st, now)
+    bot.tick(now)
+    for endpoint in (
+        "experiments",
+        "intelligence",
+        "learning/status",
+        "performance",
+        "decisions",
+    ):
+        json.dumps(st.league.api(endpoint), allow_nan=False)
+    assert not st.loop_errors and not st.league.fault
+    if i:
+        assert st.league.version == version
+    version = st.league.version
+    st.league.close()
+    st.db_conn.close()
+print("Rehearsal passed", bot.VERSION, old, positions, version)

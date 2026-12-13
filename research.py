@@ -37,6 +37,25 @@ FIELDS = (
     "direction",
     "horizon",
     "vol_rel",
+    "corr_btc",
+    "corr_eth",
+    "corr_open",
+    "depth_bid",
+    "depth_ask",
+    "flow_delta",
+    "wall_delta",
+    "wall_move",
+    "oi_price",
+    "confidence",
+    "limit_order",
+    "distance",
+    "impact",
+    "size",
+    "trend1",
+    "trend5",
+    "trend15",
+    "trend60",
+    "trend240",
 )
 
 
@@ -215,7 +234,9 @@ class Lab:
             self.market.store, "capped", []
         ):
             return
-        self.resolve(s, now, bid, ask, frame, manage, cfg)
+        league = getattr(self, "league", None)
+        if league is None:
+            self.resolve(s, now, bid, ask, frame, manage, cfg)
         if now - self.last.get(s, 0) < 5:
             return
         self.last[s] = now
@@ -239,6 +260,8 @@ class Lab:
                 int(now // 3600) * 3600 - 3600, 0
             )
         reg = classify(x, cfg["max_spread_pct"])
+        if league:
+            reg = league.analyze(s, frame, x, reg, now, walls, bid, ask)
         frame["reg"]["regime"] = reg
         ranks = []
         for a in STRATEGIES:
@@ -318,6 +341,21 @@ class Lab:
                         **metrics,
                     )
                 )
+                if league:
+                    league.observe(
+                        s,
+                        now,
+                        frame,
+                        bid,
+                        ask,
+                        imb,
+                        sig,
+                        vector,
+                        ranks[-1],
+                        candidate,
+                        selected,
+                    )
+                    continue
                 key = f"{s}:{a}:{sig.level}"
                 if key in self.open or now - frame["ts"] > 60:
                     continue
@@ -422,6 +460,13 @@ class Lab:
         return results
 
     def winner(self, s, now):
+        if hasattr(self, "league"):
+            return self.league.choose(
+                s, now, "candidate" if self.league.promoted else "control"
+            )
+        return self.baseline(s, now)
+
+    def baseline(self, s, now):
         row = self.ranks.get(s, {})
         if now - row.get("ts", 0) <= 10:
             for choice in row.get("candidates", []):

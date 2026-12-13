@@ -28,6 +28,22 @@ def budget(lower, vol, dd):
     return base * cut / max(1, vol)
 
 
+def adaptive_budget(dd):
+    return next(
+        (
+            limit
+            for floor, limit in (
+                (0.05, 0),
+                (0.04, 0.00025),
+                (0.03, 0.0005),
+                (0.02, 0.00075),
+            )
+            if dd >= floor
+        ),
+        0.001,
+    )
+
+
 def correlated(a, b, returns):
     if a == b:
         return True
@@ -62,6 +78,8 @@ def plan(
     max_lev,
     exposures,
     returns,
+    *,
+    adaptive=False,
 ):
     if (
         equity <= 0
@@ -81,8 +99,9 @@ def plan(
             break
         members.update(connected)
     cluster = sum(r for s, r, m in exposures if s in members)
+    single, total, group = (0.001, 0.004, 0.002) if adaptive else (0.0075, 0.02, 0.01)
     available = min(
-        equity * min(0.0075, fraction), equity * 0.02 - used, equity * 0.01 - cluster
+        equity * min(single, fraction), equity * total - used, equity * group - cluster
     )
     margin = min(equity * margin_pct, equity * 0.40 - sum(m for s, r, m in exposures))
     if min(margin, available) <= 0:
@@ -126,8 +145,8 @@ def mark(stats, quotes, guard):
         peak=peak,
         dd=dd,
         stale=False,
-        halted=guard.get("halted", False) or dd >= 0.15,
-        daily=guard.get("daily", False) or eq <= day * 0.97,
+        halted=guard.get("halted", False) or dd >= 0.05,
+        daily=guard.get("daily", False) or eq <= day * 0.99,
     )
 
 

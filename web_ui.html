@@ -193,6 +193,7 @@
  <button class="tab-btn" data-tab="analytics" onclick="switchTab('analytics')">📈 Аналитика</button>
  <button class="tab-btn" data-tab="adapt" onclick="switchTab('adapt')">🤖 Адаптация</button>
  <button class="tab-btn" data-tab="lab" onclick="switchTab('lab')">Риски и исследования</button>
+ <button class="tab-btn" data-tab="self" onclick="switchTab('self')">Самообучение</button>
  <button class="tab-btn" data-tab="disk" onclick="switchTab('disk')">Хранилище</button>
  <button class="tab-btn" data-tab="settings"  onclick="switchTab('settings')">⚙️ Настройки</button>
 </div>
@@ -223,6 +224,29 @@
  <div class="section"><div class="section-title">🤖 Адаптация <span id="adapt-ver" class="chip"></span>
    <button class="btn btn-sm btn-refresh" style="margin-left:auto" onclick="loadAdapt()">🔄 Обновить</button></div>
   <div id="adapt-body"></div></div>
+</div>
+<div id="tab-self" style="display:none">
+ <div class="section">
+  <div class="section-title">Самообучение <button class="btn btn-refresh btn-sm" onclick="loadSelf()">Обновить</button></div>
+  <div class="chips" id="learn-head"></div><p id="learn-state"></p>
+  <div class="ops-table" id="learn-books"></div>
+  <p id="learn-legend"></p>
+  <svg id="learn-chart" viewBox="0 0 760 145" style="width:100%;max-height:210px" role="img" aria-label="Изменение капитала портфелей за время сравнения, USDT"></svg>
+  <p id="learn-gate"></p>
+ </div>
+ <div class="section"><div class="section-title">Рынок и выбор стратегии</div>
+  <div id="learn-pairs" class="ops-table"></div>
+  <p>Оценки кандидата после расходов в единицах риска (R). Для допуска требуется положительная нижняя граница.</p>
+  <div id="learn-signals" class="ops-table"></div>
+ </div>
+ <div class="section"><div class="section-title">Зачтённые теневые сделки</div>
+  <p>Результаты исследования учитываются отдельно от доходности счёта.</p>
+  <div id="learn-results" class="ops-table"></div><p id="learn-exclude"></p>
+ </div>
+ <div class="section"><div class="section-title">CatBoost и история изменений</div>
+  <div id="learn-models" class="ops-table"></div><div id="learn-policy" class="ops-table"></div>
+ </div>
+ <div class="section"><div class="section-title">Последние решения</div><div id="learn-log" class="ops-table"></div></div>
 </div>
 <div id="tab-lab" style="display:none">
  <div class="section">
@@ -292,7 +316,8 @@ function toggleNotify(){const b=$('btn-notify');if(!notifEnabled){notifEnabled=t
 function showToast(t,b,k){const c=$('toast-container'),e=document.createElement('div');e.className='toast '+(k||'info');e.textContent=t+" "+b;c.appendChild(e);setTimeout(()=>{e.classList.add('fade');setTimeout(()=>e.remove(),400)},6000)}
 function notify(t,b,k){if(!notifEnabled)return;showToast(t,b,k);if(k==='profit')beep(880,.18);else if(k==='loss')beep(220,.25);else beep(520,.1);if("Notification" in window&&Notification.permission==='granted'){try{new Notification(t,{body:b})}catch(e){}}}
 function switchTab(n){document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active',b.dataset.tab===n));
- ['trade','history','analytics','adapt','settings','disk','lab'].forEach(t=>{$('tab-'+t).style.display=(t===n)?'block':'none'});
+ ['trade','history','analytics','adapt','settings','disk','lab','self'].forEach(t=>{$('tab-'+t).style.display=(t===n)?'block':'none'});
+ if(n==='self')loadSelf();
  if(['lab','disk'].includes(n))loadOps(n);
  if(n==='history')loadHistory(false);if(n==='settings')loadConfig();if(n==='adapt')loadAdapt();
  if(n==='analytics'){loadAnalytics();clearInterval(analyticsTimer);analyticsTimer=setInterval(()=>{if($('tab-analytics').style.display!=='none')loadAnalytics()},60000)}
@@ -646,6 +671,60 @@ async function requestOps(path,method='GET'){
  const r=await fetch('/api/'+path,{method});const data=await r.json();
  if(!r.ok)throw Error(data.detail||r.status);return data;
 }
+const roles={main:'Основной',control:'Контрольный',candidate:'Кандидат',research:'Исследовательский'};
+const palette=['#58a6ff','#d0d7de','#39caa1','#d2a8ff'];
+function compareLines(report){
+ const svg=$('learn-chart');svg.replaceChildren();
+ const keys=Object.keys(roles);
+ const series=keys.map(k=>{
+  const out=[0];for(const day of report.days)out.push(out.at(-1)+day[k]);
+  out.push(report[k].equity==null?out.at(-1):report[k].equity-(report.origin?.[k]??500));return out;
+ });
+ const vals=series.flat(),min=Math.min(...vals),max=Math.max(...vals),range=max-min||1;
+ function add(tag,attrs,label){
+  const node=document.createElementNS(svg.namespaceURI,tag);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  if(label!=null)node.textContent=label;svg.append(node);
+ }
+ for(const v of new Set([min,0,max])){
+  const y=120-105*(v-min)/range;
+  add('line',{x1:64,x2:754,y1:y,y2:y,stroke:'#364457'});
+  add('text',{x:0,y:y+4,fill:'#b7c1d0','font-size':12},v.toFixed(3));
+ }
+ series.forEach((xs,i)=>add('polyline',{points:xs.map((v,j)=>[64+690*j/(xs.length-1),120-105*(v-min)/range].join(',')).join(' '),fill:'none',stroke:palette[i],'stroke-width':2}));
+ add('text',{x:64,y:142,fill:'#b7c1d0','font-size':12},'Старт');
+ add('text',{x:690,y:142,fill:'#b7c1d0','font-size':12},'Сейчас');
+ $('learn-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+roles[k]+'   ';el.style.marginRight='12px';return el}));
+}
+let selfBusy=false;
+async function loadSelf(){
+ if(selfBusy)return;
+ selfBusy=true;
+ const fmt=v=>v==null?'—':Number(v).toFixed(3);
+ const pct=v=>v==null?'—':(100*v).toFixed(2)+'%';
+ const when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
+ const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
+ const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
+ try{
+  const [pairs,e,l,d,p]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance'].map(x=>requestOps(x)));
+  const m=l.ml;
+  chips('learn-head',[e.promoted?'Кандидат принят':e.rejected?'Откат':'Идёт сравнение',e.days.length+' / 30 дней',e.candidate.independent+' / 100 независимых сделок',e.candidate.active+' / 20 активных дней','Готовность '+pct(e.ready),'Обучение '+(m.training||0)+' / 500','Проверка '+(m.validation||0)+' / 100']);
+  $('learn-state').textContent=[l.error,'Старт '+when(e.start),m.status,'Следующая проверка '+when(l.next),'Основная модель '+(l.active||'правила'),'Кандидат '+(l.challenger||'статистика')].filter(Boolean).join(' · ');
+  cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v,fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,fmt(e[k].pf),fmt(e[k].stress)]));
+  compareLines(e);
+  const gates={days:'срок',trades:'сделки',active:'активные дни',net:'прибыль',edge:'преимущество',factor:'PF',drawdown:'просадка',stress:'расходы',ready:'данные',confidence:'доверительная граница'};
+  const missing=Object.keys(gates).filter(k=>!e.check.checks?.[k]).map(k=>gates[k]);
+  $('learn-gate').textContent='¹ Для основного счёта показана текущая просадка, для экспериментов — максимальная. График показывает изменение капитала с начала сравнения в USDT. '+(missing.length?'Ожидают подтверждения — '+missing.join(', '):'Проверки пройдены');
+  cells('learn-pairs',['Пара','Режим','Подтверждения','Основной','Кандидат','Состояние'],Object.entries(pairs).map(([s,r])=>[s,r.regime,(r.confirmed.count||0)+'/3',choice(r.current),choice(r.choice),r.status]));
+  cells('learn-signals',['Пара','Сигнал','N','Ожидание, R','Нижняя граница','Решение'],Object.entries(pairs).flatMap(([s,r])=>(r.candidates||[]).map(c=>[s,choice(c),c.score.n,fmt(c.score.expected),fmt(c.score.lower),r.choice.uid===c.uid?'Выбран':c.reason==='допуск'?'Резерв':c.reason])));
+  cells('learn-results',['Стратегия','Сторона','Режим','N','В плюсе','Сумма, R','Среднее, R'],p.map(x=>[x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net),fmt(x.expected)]));
+  $('learn-exclude').textContent='Исключено '+Object.values(l.excluded).reduce((a,b)=>a+b,0)+' · '+Object.entries(l.excluded).map(([k,v])=>k+' — '+v).join(', ');
+  cells('learn-models',['Проверка модели','Отобрано','Дней','Результат, R','Просадка, R'],[['Правила',m.baseline],['Действующая',m.incumbent],['Новая',m.candidate]].map(([k,v])=>[k,v?.kept,v?.days,fmt(v?.net),fmt(v?.dd)]));
+  cells('learn-policy',['Время','Версия','Событие'],l.history.map(x=>[when(x.ts),x.version,x.reason]));
+  cells('learn-log',['Время','Источник','Пара','Стратегия','Сторона','Событие','Причина'],d.slice(0,40).map(x=>[when(x.ts),roles[x.book]||x.book,x.symbol,x.strategy,side(x.side),x.kind,x.reason]));
+ }catch(e){$('learn-state').textContent='Ошибка обновления · '+e.message}finally{selfBusy=false}
+}
+setInterval(()=>{if(!document.hidden&&$('tab-self').style.display!=='none')loadSelf()},15000);
 function renderTraining(q){
  const grid=$('training-grid');
  $('training-section').hidden=!q.progress?.length;

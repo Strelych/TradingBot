@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 import sys
+import hashlib
 import time
 from pathlib import Path
 from contextlib import closing
@@ -21,9 +22,13 @@ def vector(x):
 
 
 def infer(pred):
-    r, win, stop, mae = map(float, pred)
+    r, win, stop, mae, *extra = map(float, pred)
     return dict(
-        expected=r, win=min(1, max(0, win)), stop=min(1, max(0, stop)), mae=max(0, mae)
+        cost=max(0, extra[0]) if extra else None,
+        expected=r,
+        win=min(1, max(0, win)),
+        stop=min(1, max(0, stop)),
+        mae=max(0, mae),
     )
 
 
@@ -36,6 +41,31 @@ def load(root, name):
         from catboost import CatBoostRegressor
 
         return CatBoostRegressor(thread_count=2).load_model(str(root / "ml" / name))
+
+
+def predict(bundle, x):
+    model, fill = bundle
+    features = vector(x)
+    result = infer(model.predict(features, thread_count=1))
+    result["fill"] = (
+        1
+        if not x.get("limit_order")
+        else (
+            min(1, max(0, float(fill.predict(features, thread_count=1))))
+            if fill
+            else None
+        )
+    )
+    return result
+
+
+def bundle(root, name):
+    if not name:
+        return None
+    other = name + ".fill"
+    return load(root, name), load(root, other) if (
+        root / "ml" / other
+    ).is_file() else None
 
 
 def read(root):
@@ -68,30 +98,77 @@ def compare(model, rows):
     return dict(net=net, dd=dd, kept=kept, days=len(daily))
 
 
-def train(root, now):
+def split_rows(records, seals, split):
+    fence = 0
+    fit, test = [], []
+    for t, e, x, r, stop, mae, cost in records:
+        if (
+            t < fence
+            or e < t
+            or any(t < start + 120 * DAY and e >= start for start in seals)
+        ):
+            continue
+        if t < split <= e:
+            continue
+        target = fit if e < split else test
+        target.append(
+            (
+                t,
+                e,
+                vector(json.loads(x)),
+                [r, float(r > 0), float(stop), abs(mae), cost],
+            )
+        )
+        fence = e
+    return fit, test
+
+
+def train(root, now, signature=""):
+
     info = read(root)
+    if signature and info.get("signature") != signature:
+        info = dict(
+            signature=signature, active=None, previous=None, checked=0, challenger=None
+        )
     folder = root / "ml"
     folder.mkdir(exist_ok=True)
     split = now - 30 * DAY
     with closing(sqlite3.connect(root / "market_data.db")) as db:
         # Exclude sealed 90-day intervals from training and challenger selection.
         seals = [
-            json.loads(r[0])["start"]
+            json.loads(r[0]).get("start", -200 * DAY)
             for r in db.execute("SELECT state FROM qualification")
         ]
         records = db.execute(
-            """SELECT entry,exit,features,net_r,stop,mae FROM trials
-           WHERE valid=1 AND entry>=? AND exit<? AND features IS NOT NULL ORDER BY exit DESC LIMIT 100000""",
-            (now - 180 * DAY, now),
+            """SELECT entry,exit,features,net_r,stop,mae,cost_r FROM trials
+           WHERE valid=1 AND (?='' OR signature=?) AND entry>=? AND exit<? AND features IS NOT NULL ORDER BY exit DESC LIMIT 100000""",
+            (signature, signature, now - 180 * DAY, now),
         ).fetchall()
         pinned = {r[0] for r in db.execute("SELECT name FROM models_pinned")}
-    rows = [
-        (t, e, vector(json.loads(x)), [r, float(r > 0), float(stop), abs(mae)])
-        for t, e, x, r, stop, mae in reversed(records)
-        if not any(t < start + 90 * DAY and e >= start for start in seals)
-    ]
-    fit = [r for r in rows if r[1] < split]
-    test = [r for r in rows if r[0] >= split]
+        fills = []
+        if signature:
+            fence = 0
+            for t, e, label, x in db.execute(
+                "SELECT entry,exit,filled,features FROM fills WHERE signature=? AND entry>=? AND exit<? ORDER BY exit LIMIT 100000",
+                (signature, now - 180 * DAY, now),
+            ):
+                if (
+                    t < fence
+                    or any(t < start + 120 * DAY and e >= start for start in seals)
+                    or t < split <= e
+                ):
+                    continue
+                fills.append((vector(json.loads(x)), label, e < split))
+                fence = e
+    fit, test = split_rows(reversed(records), seals, split)
+    info.update(
+        split=split,
+        window_start=now - 180 * DAY,
+        seals=seals,
+        dataset=hashlib.sha256(json.dumps([fit, test, fills]).encode()).hexdigest(),
+        parameters=dict(iterations=120, depth=5, learning_rate=0.05, random_seed=14),
+        fill_examples=len(fills),
+    )
     info.update(
         checked=now,
         training=len(fit),
@@ -108,7 +185,7 @@ def train(root, now):
             depth=5,
             learning_rate=0.05,
             thread_count=2,
-            used_ram_limit="3gb",
+            used_ram_limit="1gb",
             random_seed=14,
             allow_writing_files=False,
             verbose=False,
@@ -125,6 +202,33 @@ def train(root, now):
             status="оставлены правила или текущая модель",
         )
         name = f"{int(now)}.cbm"
+        info["artifact"] = name
+        train_fill = [(x, y) for x, y, early in fills if early]
+        test_fill = [(x, y) for x, y, early in fills if not early]
+        if (
+            len(train_fill) >= 500
+            and len(test_fill) >= 100
+            and len({y for x, y in train_fill}) > 1
+        ):
+            fill = CatBoostRegressor(
+                iterations=120,
+                depth=5,
+                learning_rate=0.05,
+                thread_count=2,
+                used_ram_limit="1gb",
+                random_seed=14,
+                allow_writing_files=False,
+                verbose=False,
+            )
+            fill.fit([x for x, y in train_fill], [y for x, y in train_fill])
+            mean = sum(y for x, y in train_fill) / len(train_fill)
+            preds = fill.predict([x for x, y in test_fill], thread_count=2)
+            score = sum((y - v) ** 2 for (x, y), v in zip(test_fill, preds)) / len(
+                test_fill
+            )
+            info["fill_mse"] = score
+            if score < sum((y - mean) ** 2 for x, y in test_fill) / len(test_fill):
+                fill.save_model(str(folder / (name + ".fill")))
         tmp = folder / (name + ".part")
         model.save_model(str(tmp))
         tmp.replace(folder / name)
@@ -136,20 +240,31 @@ def train(root, now):
         ):
             info.update(
                 previous=info["active"],
-                active=name,
-                status="принята как дополнительный фильтр",
+                active=None if signature else name,
+                challenger=name,
+                status="кандидат для сравнения"
+                if signature
+                else "принята как дополнительный фильтр",
             )
         elif incumbent and old["net"] < 0 and old["net"] < baseline["net"]:
             info.update(previous=info["active"], active=None, status="откат к правилам")
         for path in sorted(folder.glob("*.cbm"), reverse=True)[5:]:
-            if path.name not in pinned | {info["active"], info["previous"]}:
+            if path.name not in pinned | {
+                info["active"],
+                info["previous"],
+                info.get("challenger"),
+            }:
                 path.unlink()
+                (folder / (path.name + ".fill")).unlink(missing_ok=True)
+    atomic(folder / f"report-{int(now)}.json", json.dumps(info).encode())
     atomic(folder / "registry.json", json.dumps(info).encode())
 
 
 async def refresh(lab):
     root = lab.market.root
     info = read(root)
+    if hasattr(lab, "league") and info.get("signature") != lab.signature:
+        info = dict(active=None, previous=None, status="сбор данных", checked=0)
     model = await asyncio.to_thread(load, root, info["active"])
     lab.model, lab.model_info = model, info
 
@@ -165,7 +280,7 @@ async def run(lab):
                 and time.time() - lab.model_info["checked"] >= 7 * DAY
             ):
                 job = await asyncio.create_subprocess_exec(
-                    sys.executable, __file__, str(root)
+                    sys.executable, __file__, str(root), lab.signature
                 )
                 if await asyncio.wait_for(job.wait(), timeout=1800):
                     raise RuntimeError("Training failed")
@@ -181,4 +296,4 @@ async def run(lab):
 
 
 if __name__ == "__main__":
-    train(Path(sys.argv[1]), time.time())
+    train(Path(sys.argv[1]), time.time(), sys.argv[2] if len(sys.argv) > 2 else "")

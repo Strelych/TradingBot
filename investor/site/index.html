@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TradingBot · Виртуальный портфель</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#123046"/><path d="M7 24l8-10 6 6 8-11m-7 0h7v7" stroke="#52e3bd" stroke-width="3" fill="none" stroke-linejoin="round"/></svg>TradingBot</div>
+  <span class="tag">Симуляция · Bybit</span>
+  <span class="guest">Гостевой доступ · Только просмотр</span>
+</div></header>
+<main class="wrap">
+  <div class="intro"><h1>Виртуальный портфель</h1><div id="status" role="status">Подключение…</div></div>
+  <p class="notice">Бот моделирует сделки по рыночным котировкам Bybit. Все суммы виртуальные, реальные ордера на биржу не поступают.</p>
+  <div id="stale" role="alert" hidden></div>
+  <div class="overview">
+    <section class="hero">
+      <div class="line"><h2>Капитал <small>USDT</small></h2>
+        <div class="ranges" aria-label="Интервал графика">
+          <button data-range="10">10 мин</button><button data-range="30">30 мин</button><button data-range="0" aria-pressed="true">Весь график</button>
+        </div>
+      </div>
+      <div class="amount"><strong id="equity">—</strong><span id="change">—</span></div>
+      <canvas id="chart" aria-label="Капитал с учётом открытых позиций"></canvas>
+      <div class="line foot"><span id="chart-note">До 300 последних замеров</span><span id="cursor">Время МСК</span></div>
+    </section>
+    <section class="metrics">
+      <h2>За время работы</h2><p id="start"></p>
+      <dl>
+        <div><dt>Стартовый капитал</dt><dd id="initial">—</dd></div>
+        <div><dt>Закрытый PnL</dt><dd id="closed">—</dd></div>
+        <div><dt>Открытый PnL</dt><dd id="unreal">—</dd></div>
+        <div><dt>Текущая просадка</dt><dd id="dd">—</dd></div>
+        <div><dt>Закрытых сделок</dt><dd id="count">—</dd></div>
+        <div><dt>Доля прибыльных</dt><dd id="wr">—</dd></div>
+        <div><dt>Profit Factor <small>последние 100</small></dt><dd id="pf">—</dd></div>
+      </dl>
+    </section>
+  </div>
+  <nav aria-label="Разделы">
+    <button data-page="book" aria-pressed="true">Портфель</button>
+    <button data-page="history">История сделок</button>
+    <button data-page="strategies">Стратегии</button>
+  </nav>
+  <div id="book">
+    <section><h2>Открытые позиции <small id="pos-num"></small></h2><div class="table" id="positions"></div></section>
+    <section><h2>Лимитные заявки <small id="ord-num"></small></h2><div class="table" id="orders"></div></section>
+  </div>
+  <div id="history" hidden>
+    <section><h2>Закрытые сделки</h2><p>До 100 последних сделок. Время закрытия указано по Москве. PnL учитывает издержки.</p><div class="table" id="trades"></div></section>
+  </div>
+  <div id="strategies" hidden>
+    <section><h2>Результаты стратегий</h2><p>По последним 100 закрытым сделкам виртуального портфеля.</p><div class="table" id="results"></div></section>
+    <section><h2>Независимая проверка</h2><p>Полосы показывают набор первых 100 наблюдений в одном режиме рынка. Для допуска нужны дополнительные проверки. Результат в R измеряется в единицах риска по зачтённым теневым сделкам и не входит в PnL портфеля.</p><div class="table" id="training"></div></section>
+  </div>
+  <footer class="line"><span id="mode"></span><span>TradingBot · Данные обновляются автоматически</span></footer>
+</main>
+</body>
+</html>

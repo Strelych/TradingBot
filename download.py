@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 
-def fetch(symbol, start, end):
+def fetch(symbol, start, end,request=None):
     cursor = int(start.timestamp()) * 1000
     stop = int(end.timestamp()) * 1000
     if not cursor < stop <= int(time.time() // 60) * 60000:
@@ -24,8 +24,11 @@ def fetch(symbol, start, end):
         url = "https://api.bybit.com/v5/market/kline?" + query
         for attempt in range(3):
             try:
-                with urlopen(url, timeout=20) as response:
-                    payload = json.load(response)
+                if request:
+                    payload=request(url)
+                else:
+                    with urlopen(url, timeout=20) as response:
+                        payload = json.load(response)
                 break
             except OSError:
                 if attempt == 2:
@@ -39,7 +42,7 @@ def fetch(symbol, start, end):
         for bar in reversed(payload["result"]["list"]):
             if int(bar[0]) != cursor:
                 raise ValueError(f"Missing candle at {cursor}")
-            yield bar[:6]
+            yield bar[:7] if request else bar[:6]
             cursor += 60000
         if cursor != last:
             raise ValueError(f"Incomplete response at {cursor}")
