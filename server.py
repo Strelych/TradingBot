@@ -1654,6 +1654,9 @@ def roll_day(now):
         state.guard.pop("daily", None)
 
 
+AWAITING_VALIDATION = "нет допуска по независимым данным"
+
+
 def block_reason(symbol, now, spread, frame, active, fee=0):
     if (
         hasattr(state, "lab")
@@ -1673,7 +1676,7 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         hasattr(state, "lab")
         and state.lab.winner(symbol, now).get("strategy") != active
     ):
-        return "нет допуска по независимым данным"
+        return AWAITING_VALIDATION
     if getattr(state, "auto_pairs", False):
         universe = state.market.universe
         if (
@@ -2076,6 +2079,7 @@ def process_tick(symbol, now):
         signal="HOLD",
         strat_set=get_param(symbol, "strategy"),
         strat_active=active,
+        entry_state="blocked",
         status="⏳ нет свежего стакана",
         canary=0,
     )
@@ -2163,15 +2167,22 @@ def process_tick(symbol, now):
             fill(po, now, frame)
             result["signal"] = po.side.upper()
             closed = manage_exits(symbol, now, frame, bid, ask) or closed
+    # Report the actual gate for this tick. A hypothetical order size cannot
+    # distinguish a disabled strategy from insufficient funds.
+    entry_state = "observing" if reason == AWAITING_VALIDATION else "blocked"
     if closed:
+        entry_state = "managed"
         reason = "выход из позиции"
     if has_position_for_symbol(symbol) and (
         active != "GRID" or not CONFIG["allow_grid_with_position"]
     ):
+        entry_state = "managed"
         reason = "позиция открыта"
     if any(p.symbol == symbol for p in state.pending_orders):
+        entry_state = "managed"
         reason = "заявка в стакане"
     if not reason:
+        entry_state = "waiting"
         reason = "ожидание сигнала"
         for sig in signals(active, CONFIG, bid, ask, frame, imbalance, counter, walls):
             rejection = submit(
@@ -2179,9 +2190,11 @@ def process_tick(symbol, now):
             )
             if rejection:
                 if result["signal"] == "HOLD":
+                    entry_state = "blocked"
                     reason = rejection
                 continue
             result["signal"] = sig.side.upper() if sig.market else "PENDING"
+            entry_state = "accepted"
             reason = None
     result.update(
         price=round_price(mid),
@@ -2191,6 +2204,7 @@ def process_tick(symbol, now):
         valid_walls=len(walls),
         walls=walls[:4],
         cooldown=max(0, int(state.cooldown_until.get(symbol, 0) - now)),
+        entry_state=entry_state,
         status="⏳ " + reason if reason else "✅ заявка принята",
     )
     if frame:

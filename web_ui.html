@@ -49,8 +49,7 @@
 .market-grid,.positions-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px}
 .market-card,.position-card,.pending-card{background:var(--card2);padding:16px;border-radius:var(--radius);border:1px solid var(--border);transition:all 0.2s;position:relative}
 .market-card:hover,.position-card:hover,.pending-card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,0.4);border-color:rgba(76,145,255,0.3)}
-.market-card.trend-up{border-left:4px solid var(--green);background:linear-gradient(90deg,rgba(63,185,80,0.05),var(--card2))}
-.market-card.trend-down{border-left:4px solid var(--red);background:linear-gradient(90deg,rgba(248,81,73,0.05),var(--card2))}
+.market-card{display:flex;flex-direction:column;min-width:0}
 .position-card.buy{border-left:4px solid var(--green)}.position-card.sell{border-left:4px solid var(--red)}
 .pending-card{border-left:4px solid var(--amber);background:linear-gradient(90deg,rgba(210,153,34,0.05),var(--card2))}
 /* Pending Card Enhancements */
@@ -73,23 +72,15 @@
 .position-detail{color:var(--muted)}
 .position-detail strong{color:var(--text);margin-right:4px}
 .pnl{font-family:'SF Mono',monospace;font-weight:700;font-variant-numeric:tabular-nums}
-.entry-status{margin-top:12px;padding:12px;background:rgba(13,17,23,0.6);border-radius:10px;border:1px solid var(--border)}
-.entry-status-title{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-weight:600;display:flex;align-items:center;gap:6px}
-.status-indicator{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;font-size:10px;margin-right:6px}
-.status-ok{background:rgba(63,185,80,0.2);color:var(--green)}.status-warn{background:rgba(210,153,34,0.2);color:var(--amber)}.status-err{background:rgba(248,81,73,0.2);color:var(--red)}
-.check-item{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(42,50,66,0.4);font-size:12px}
-.check-item:last-child{border-bottom:none}
-.check-icon{width:18px;height:18px;display:flex;align-items:center;justify-content:center;border-radius:4px;font-size:10px;font-weight:700}
-.check-pass{background:rgba(63,185,80,0.15);color:var(--green)}.check-fail{background:rgba(248,81,73,0.15);color:var(--red)}.check-warn{background:rgba(210,153,34,0.15);color:var(--amber)}
-.check-label{flex:1;color:var(--text)}.check-reason{font-size:10px;color:var(--red);margin-left:8px;font-style:italic}
-.readiness-wrapper{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.readiness-ring{display:inline-block;width:36px;height:36px;border-radius:50%;border:3px solid var(--border);position:relative;flex-shrink:0}
-.readiness-ring::before{content:'';position:absolute;top:-3px;left:-3px;right:-3px;bottom:-3px;border-radius:50%;border:3px solid transparent;border-top-color:var(--green);animation:spin 1s linear infinite}
-.readiness-ring.ready{border-color:var(--green)}.readiness-ring.ready::before{display:none}
-.readiness-ring.blocked{border-color:var(--red)}.readiness-ring.blocked::before{display:none}
-.readiness-ring.waiting{border-color:var(--amber)}.readiness-ring.waiting::before{border-top-color:var(--amber)}
-.readiness-text{font-size:12px;font-weight:700;color:var(--text)}
-@keyframes spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
+.market-card.observing,.market-card.managed{border-left:4px solid var(--accent)}
+.entry-status{margin-top:12px;padding:10px 12px;border-radius:9px;background:var(--bg);font-size:12px;line-height:1.5}
+.entry-title{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--accent)}
+.entry-title::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.blocked .entry-title{color:var(--red)}
+.ready .entry-title{color:var(--green)}
+.waiting .entry-title{color:var(--amber)}
+.m-status{color:var(--text);overflow-wrap:anywhere}
+#source-errors{color:var(--amber);overflow-wrap:anywhere;white-space:pre-line;line-height:1.55}
 .price-flash{animation:priceFlash .3s ease}@keyframes priceFlash{0%{background:transparent}50%{background:rgba(63,185,80,0.2)}100%{background:transparent}}.price-flash-down{animation:priceFlashDown .3s ease}@keyframes priceFlashDown{0%{background:transparent}50%{background:rgba(248,81,73,0.2)}100%{background:transparent}}
 .segmented-control{display:inline-flex;background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .segmented-control button{background:transparent;border:none;color:var(--muted);padding:6px 10px;font-size:10px;font-weight:600;cursor:pointer;transition:all 0.15s;border-right:1px solid var(--border)}
@@ -102,13 +93,6 @@
 .wall-bar-fill.bid{background:linear-gradient(90deg,var(--green),#2ea043)}
 .wall-bar-fill.ask{background:linear-gradient(90deg,var(--red),#b62324)}
 .wall-label{font-size:9px;color:var(--muted);min-width:20px}
-.stepper{display:flex;gap:6px;margin-top:8px}
-.step{flex:1;display:flex;align-items:center;gap:6px;padding:6px 8px;background:rgba(13,17,23,0.4);border-radius:6px;font-size:10px}
-.step.ok{background:rgba(63,185,80,0.1);border:1px solid rgba(63,185,80,0.3)}
-.step.fail{background:rgba(248,81,73,0.1);border:1px solid rgba(248,81,73,0.3)}
-.step-icon{width:16px;height:16px;display:flex;align-items:center;justify-content:center;border-radius:4px;font-size:9px;font-weight:700}
-.step-icon.ok{background:rgba(63,185,80,0.2);color:var(--green)}
-.step-icon.fail{background:rgba(248,81,73,0.2);color:var(--red)}
 .market-header,.position-header,.pending-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap}
 .symbol{font-size:16px;font-weight:700;color:#f8fafc;letter-spacing:-0.3px}
 .signal{padding:4px 10px;border-radius:6px;font-size:11px;font-weight:700;text-transform:uppercase}
@@ -122,13 +106,9 @@
 .price-info{font-size:11px;color:var(--muted)}
 .info-row{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:3px;gap:8px}
 .walls-indicator{display:inline-block;padding:2px 6px;background:var(--amber);color:#0d1117;border-radius:3px;font-weight:bold}
-.wall-line{font-size:10px;color:var(--amber);margin-top:3px}
+.wall-line{font-size:10px;color:var(--amber);margin-top:3px;margin-bottom:auto}
 .bo-badge{font-size:10px;padding:2px 6px;border-radius:3px;background:rgba(63,185,80,0.15);color:var(--green);border:1px solid rgba(63,185,80,0.3);margin-top:4px;display:inline-block}
 .bo-badge.down{background:rgba(248,81,73,0.15);color:var(--red);border-color:rgba(248,81,73,0.3)}
-.status-line{margin-top:6px;font-size:11px;color:var(--accent)}
-.checks{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
-.checks span{font-size:9px;padding:1px 5px;border-radius:3px;background:var(--card);color:var(--muted)}
-.checks span.ok{color:var(--green)}.checks span.bad{color:var(--red)}
 .strat-line{margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .strat-select{background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:4px 6px;font-size:11px;font-family:'SF Mono',monospace;cursor:pointer}
 .strat-select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(76,145,255,0.15)}
@@ -192,7 +172,7 @@
 <div class="stats-grid">
  <div class="stat-card"><div class="stat-label">💰 Свободно</div><div class="stat-value" id="stat-balance">$500</div></div>
  <div class="stat-card"><div class="stat-label">🔁 Сделок</div><div class="stat-value" id="stat-trades">0</div></div>
- <div class="stat-card"><div class="stat-label">🎯 Winrate</div><div class="stat-value" id="stat-wr">0%</div><div class="stat-sub" id="stat-be"></div></div>
+ <div class="stat-card"><div class="stat-label">🎯 Winrate</div><div class="stat-value" id="stat-wr">—</div><div class="stat-sub" id="stat-be"></div></div>
  <div class="stat-card"><div class="stat-label">📊 Закрытые · Net PnL</div><div class="stat-value" id="stat-pnl">$0</div><div class="stat-sub" id="stat-pnl-pct"></div></div>
  <div class="stat-card"><div class="stat-label">📅 Дневной PnL</div><div class="stat-value" id="stat-daily-pnl">$0</div><div class="stat-sub" id="stat-daily-pct"></div></div>
 </div>
@@ -241,7 +221,7 @@
   <button class="btn btn-close" id="resume-risk" hidden onclick="operate('risk/resume','Начать отсчёт просадки от текущего капитала?')">Сбросить стоп просадки</button>
  </div>
  <div class="section"><div class="section-title">Состав рынка и сигналы</div>
-  <p id="universe-line"></p><div id="matrix" class="ops-table"></div>
+  <p id="universe-line"></p><div id="source-errors"></div><div id="matrix" class="ops-table"></div>
  </div>
  <div class="section"><div class="section-title">Независимая проверка</div>
   <p id="study-line"></p><div id="study-tests" class="ops-table"></div><div id="study-table" class="ops-table"></div>
@@ -342,7 +322,7 @@ function handle(data){
    else{el.className='status-badge status-engine-bad';el.textContent='🫀 ЗАВИС '+h.last_tick_age+'с'}}
   if(data.stats){const s=data.stats;const b=$('stat-balance');b.textContent='$'+(s.virtual_balance||0).toFixed(2);b.className='stat-value '+cls((s.virtual_balance||0)-(s.initial_balance||0));
    $('stat-trades').textContent=s.total_trades||0;const tot=(s.winning_trades||0)+(s.losing_trades||0);
-   $('stat-wr').textContent=(tot?((s.winning_trades||0)/tot*100):0).toFixed(1)+'%';
+   $('stat-wr').textContent=tot?((s.winning_trades||0)/tot*100).toFixed(1)+'%':'—';
    const be=$('stat-be');if(be)be.textContent='±0: '+(s.breakeven||0)+(s.total_trades?' ('+(((s.breakeven||0)/s.total_trades)*100).toFixed(0)+'%)':'');
    const p=$('stat-pnl');p.textContent=money(s.total_pnl||0);p.className='stat-value '+cls(s.total_pnl||0);
    const pp=$('stat-pnl-pct');if(pp&&s.initial_balance)pp.textContent=((s.total_pnl||0)/s.initial_balance*100).toFixed(1)+'% от старта';
@@ -351,8 +331,8 @@ function handle(data){
    if(lastTrades>=0&&s.total_trades!==lastTrades){setTimeout(()=>loadHistory(true),800);if($('tab-analytics').style.display!=='none')setTimeout(()=>loadAnalytics(),800)}lastTrades=s.total_trades}
   if(data.data){const items=Object.entries(data.data).map(([symbol,info])=>({symbol,info}));
    reconcile($('market-grid'),items,it=>it.symbol,it=>createMarket(it.symbol),updateMarket);
-   const arr=Object.values(data.data);const rd=arr.filter(x=>(x.status||'').indexOf('✅')===0).length;
-   const ms=$('market-summary');if(ms)ms.textContent='готово '+rd+' из '+arr.length}
+   const observing=items.filter(it=>it.info.entry_state==='observing').length;
+   $('market-summary').textContent='Пар '+items.length+' · ждут допуска '+observing}
   renderPositions(data.open_positions||[]);renderPending(data.pending_orders||[])}}
 function setTrading(v){const el=$('trade-status');if(v){el.className='status-badge status-trading';el.textContent='▶️ Входы разрешены'}else{el.className='status-badge status-idle';el.textContent='⏸️ Входы выключены'}}
 function reconcile(container,items,keyFn,createFn,updateFn){const ex=new Map();Array.from(container.children).forEach(el=>{if(el.dataset&&el.dataset.key)ex.set(el.dataset.key,el)});
@@ -369,11 +349,19 @@ function createMarket(sym){const c=document.createElement('div');c.className='ma
  '<div class="strat-line"><select class="strat-select m-strat" onchange="setStrategy(\''+sym+'\',this.value)">'+
  ['AUTO','WALL','TREND','SWING','GRID','BREAKOUT','PULLBACK','MEAN_REVERSION','OFF'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+
  '</select><span class="strat-badge m-active">—</span><span class="m-rec" style="font-size:10px;color:#8b949e"></span></div>'+
- '<div class="status-line m-status"></div><div class="checks m-checks"></div>'+
- '<div class="entry-status"><div class="readiness-wrapper"><span class="readiness-ring"></span><span class="readiness-text">Готовность входа</span></div><div class="stepper"><div class="step fail"><span class="step-icon fail">✗</span><span>Риск</span></div><div class="step fail"><span class="step-icon fail">✗</span><span>Мин.сумма</span></div><div class="step fail"><span class="step-icon fail">✗</span><span>Сигнал</span></div></div><div class="check-list" style="margin-top:8px"></div></div>';return c}
+ '<div class="entry-status"><div class="entry-title"></div><div class="m-status"></div></div>';return c}
+const entryStates={
+ observing:['observing','Наблюдение'],
+ waiting:['waiting','Поиск входа'],
+ managed:['managed','Сопровождение'],
+ accepted:['ready','Заявка принята'],
+ blocked:['blocked','Вход заблокирован']
+};
 function updateMarket(el,it){const i=it.info;const prevPrice=el._lastPrice||0;el._lastPrice=i.price||0;if(prevPrice>0&&(i.price||0)>prevPrice)el.classList.add('price-flash');else if(prevPrice>0&&(i.price||0)<prevPrice)el.classList.add('price-flash-down');setTimeout(()=>el.classList.remove('price-flash','price-flash-down'),300);
- const tr=i.trend||'UNKNOWN';const canary=i.canary||0;const minQty=i.min_qty||0;const calcQty=i.calc_qty||0;const hasSignal=i.signal==='BUY'||i.signal==='SELL';const isBlocked=canary<=0.001;const isLowQty=calcQty<=0||calcQty<minQty;const isReady=!isBlocked&&!isLowQty&&hasSignal&&calcQty>=minQty;const readinessPct=isReady?100:(isBlocked?0:50);
- el.className='market-card '+(tr==='BULLISH'?'trend-up':tr==='BEARISH'?'trend-down':'')+(isBlocked?' blocked':isReady?' ready':' waiting');
+ const tr=i.trend||'UNKNOWN';
+ const [style,label]=entryStates[i.entry_state]||['','Статус'];
+ el.className='market-card '+style;
+ el.querySelector('.entry-title').textContent=label;
  const sig=el.querySelector('.signal');sig.className='signal signal-'+(i.signal||'HOLD');sig.textContent=i.signal||'HOLD';
  const pr=el.querySelector('.price');pr.textContent=formatPrice(i.price||null);pr.className='price '+(tr==='BULLISH'?'up':tr==='BEARISH'?'down':'flat');
  el.querySelector('.price-info').textContent='Last: '+formatPrice(i.last_price||null);
@@ -384,32 +372,18 @@ function updateMarket(el,it){const i=it.info;const prevPrice=el._lastPrice||0;el
  const walls=i.walls||[];const bidWalls=walls.filter(w=>w.side==='bid');const askWalls=walls.filter(w=>w.side==='ask');
  const maxVol=Math.max(1,...walls.map(w=>w.volume||0));
  const bidBars=el.querySelectorAll('.wall-bar-fill.bid');const askBars=el.querySelectorAll('.wall-bar-fill.ask');
- bidBars.forEach((bar,idx)=>{const w=bidWalls[idx];if(w){const pct=Math.min(100,(w.volume/maxVol)*100);bar.style.width=pct+'%';bar.parentElement.title=formatPrice(w.price)+' ×'+w.volume+' ('+w.age+'с)'}else{bar.style.width='0%'}});
- askBars.forEach((bar,idx)=>{const w=askWalls[idx];if(w){const pct=Math.min(100,(w.volume/maxVol)*100);bar.style.width=pct+'%';bar.parentElement.title=formatPrice(w.price)+' ×'+w.volume+' ('+w.age+'с)'}else{bar.style.width='0%'}});
- el.querySelector('.m-wall').textContent=walls.map(w=>(w.side==='bid'?'🟢':'🔴')+' '+formatPrice(w.price)+' ×'+w.volume+' ('+w.age+'с)').slice(0,4).join('  ');
+ bidBars.forEach((bar,idx)=>{const w=bidWalls[idx];if(w){const pct=Math.min(100,(w.volume/maxVol)*100);bar.style.width=pct+'%';bar.parentElement.title=formatPrice(w.price)+' ×'+w.volume+' ('+Math.floor(w.age)+'с)'}else{bar.style.width='0%'}});
+ askBars.forEach((bar,idx)=>{const w=askWalls[idx];if(w){const pct=Math.min(100,(w.volume/maxVol)*100);bar.style.width=pct+'%';bar.parentElement.title=formatPrice(w.price)+' ×'+w.volume+' ('+Math.floor(w.age)+'с)'}else{bar.style.width='0%'}});
+ el.querySelector('.m-wall').textContent=walls.map(w=>(w.side==='bid'?'🟢':'🔴')+' '+formatPrice(w.price)+' ×'+w.volume+' ('+Math.floor(w.age)+'с)').slice(0,4).join('  ');
  const bo=el.querySelector('.m-bo');
  if(i.breakout&&i.breakout.active){bo.style.display='inline-block';bo.className='bo-badge'+(i.breakout.side==='Sell'?' down':'');
   bo.textContent='🚀 BREAKOUT '+(i.breakout.side==='Buy'?'↑':'↓')+' диапазон '+(i.breakout.range_pct*100).toFixed(1)+'% объём ×'+i.breakout.vol_ratio}
  else bo.style.display='none';
  const sel=el.querySelector('.m-strat');if(document.activeElement!==sel)sel.value=i.strat_set||'AUTO';
  el.querySelector('.m-active').textContent='актив: '+(i.strat_active||'—');
- el.querySelector('.m-rec').textContent='auto: '+(i.rec_reason||'');
- el.querySelector('.m-status').textContent=i.status||'';
- el.querySelector('.m-checks').innerHTML=(i.checks||[]).map(c=>'<span class="'+(c.ok?'ok':'bad')+'">'+(c.ok?'✓':'✗')+' '+c.l+'</span>').join('');
- const ring=el.querySelector('.readiness-ring');const rText=el.querySelector('.readiness-text');
- ring.className='readiness-ring '+(isBlocked?'blocked':isReady?'ready':'waiting');
- rText.textContent=isReady?'Готов к входу':(isBlocked?'БЛОКИРОВКА':'Ожидание');
- const steps=el.querySelectorAll('.step');
- const liqOk=!isBlocked;const qtyOk=!isLowQty;const sigOk=hasSignal;
- steps[0].className='step '+(liqOk?'ok':'fail');steps[0].querySelector('.step-icon').className='step-icon '+(liqOk?'ok':'fail');steps[0].querySelector('.step-icon').textContent=liqOk?'✓':'✗';
- steps[1].className='step '+(qtyOk?'ok':'fail');steps[1].querySelector('.step-icon').className='step-icon '+(qtyOk?'ok':'fail');steps[1].querySelector('.step-icon').textContent=qtyOk?'✓':'✗';
- steps[2].className='step '+(sigOk?'ok':'fail');steps[2].querySelector('.step-icon').className='step-icon '+(sigOk?'ok':'fail');steps[2].querySelector('.step-icon').textContent=sigOk?'✓':'✗';
- const checkList=el.querySelector('.check-list');
- const checks=[];
- checks.push({ok:!isBlocked,label:'Риск',reason:isBlocked?'Нет разрешения на вход':''});
- checks.push({ok:!isLowQty,label:'Мин. сумма',reason:isLowQty?`Малый депозит (${calcQty.toFixed(4)} < ${minQty})`:''});
- checks.push({ok:hasSignal,label:'Сигнал',reason:!hasSignal?'Ожидание точки входа':''});
- checkList.innerHTML=checks.map(ch=>'<div class="check-item"><span class="check-icon '+(ch.ok?'check-pass':'check-fail')+'">'+(ch.ok?'✓':'✗')+'</span><span class="check-label">'+ch.label+'</span>'+(ch.reason?'<span class="check-reason">'+ch.reason+'</span>':'')+'</div>').join('');
+ el.querySelector('.m-rec').textContent=i.strat_set==='AUTO'&&i.rec_reason?i.rec_reason:'';
+ // Use the engine's decision. The indicative calc_qty can be zero during observation.
+ el.querySelector('.m-status').textContent=i.entry_state==='accepted'?'':(i.status||'').replace(/^⏳ /,'');
 }
 function renderPositions(list){$('positions-count').textContent='('+list.length+')';$('positions-empty').style.display=list.length?'none':'block';
  reconcile($('positions-list'),list,p=>p.key,p=>createPosition(p),updatePosition)}
@@ -603,7 +577,15 @@ function exportStatsCSV(){if(!histCache||!histCache.length){alert('Нет дан
   (k,a)=>L.push([k,a.n,a.w,a.wr.toFixed(1)+'%',f(a.net),f(a.gross),f(a.comm)].join(';')));
  downloadCSV('stats_export.csv',L.join('\n'))}
 connectWebSocket();
-const gb=n=>(n/1e9).toFixed(3)+' ГБ', num=n=>n==null?'—':Number(n).toFixed(3);
+const num=n=>n==null?'—':Number(n).toFixed(3);
+function dataSize(n){
+ if(n==null)return '—';
+ const bytes=Math.abs(n);
+ if(bytes>=1e9)return (n/1e9).toFixed(3)+' ГБ';
+ if(bytes>=1e6)return (n/1e6).toFixed(2)+' МБ';
+ if(bytes>=1e3)return (n/1e3).toFixed(1)+' КБ';
+ return Math.round(n)+' Б';
+}
 function cells(id,heads,rows){
  const t=document.createElement('table');
  for(const [i,row] of [heads,...rows].entries()){
@@ -634,23 +616,30 @@ async function loadOps(name){
   const [r,u,a,m,q]=await Promise.all(['risk','universe','analyzer','models','research'].map(k=>requestOps(k)));
   chips('risk-cards',['Капитал '+num(r.equity)+' USDT','Пик '+num(r.peak),'Просадка '+num(100*r.dd)+'%','Риск '+num(r.open_risk)+' USDT','Маржа '+num(r.margin)+' USDT','Мест '+r.slots+'/4',r.halted?'Стоп просадки':r.daily?'Дневной стоп':r.stale?'Нет оценки':'Контроль активен']);
   chart('equity-chart',r.curve.map(v=>v[1]));$('resume-risk').hidden=!r.halted;
-  $('universe-line').textContent=(u.auto?(u.snapshot.verified?'Топ-20 подтверждён':'Идёт проверка состава рынка'):'Фиксированный список')+' · '+u.symbols.length+' пар · ошибок источников '+Object.keys(u.errors).length;
+  const errors=Object.entries(u.errors);
+  const sources={write:'Запись рыночных данных',scan:'Отбор пар',poll:'Опрос Bybit'};
+  $('universe-line').textContent=(u.auto?(u.snapshot.verified?'Топ-20 подтверждён':'Идёт проверка состава рынка'):'Фиксированный список')+' · пар '+u.symbols.length+' · ошибок источников '+errors.length+' · пропущено рыночных записей '+u.dropped;
+  $('source-errors').textContent=errors.map(([name,err])=>(sources[name]||name)+' — '+(err||'нет описания')).join('\n');
   cells('matrix',['Пара','Режим','ADX','Поток','OI, %','Сигнал','Выборка','Ожидание R','Допуск'],u.symbols.map(s=>{
    const row=a[s]||{},x=row.features||{},c=row.candidates?.[0]||{};
-   return [s,row.regime,num(x.adx),num(x.flow),x.oi!=null?num(x.oi*100):null,c.strategy?c.strategy+' '+c.side:'—',c.n,num(c.expected),c.eligible?'да':'нет'];
+   return [s,row.regime,num(x.adx),num(x.flow),x.oi!=null?num(x.oi*100):null,c.strategy?c.strategy+' '+c.side:'—',c.n,c.n?num(c.expected):'—',c.eligible?'да':'нет'];
   }));
   $('study-line').textContent='Режим — '+q.status+' · теневых позиций и заявок '+q.shadow+' · CatBoost — '+m.status+' · обучение '+(m.training||0)+' · проверка '+(m.validation||0);
-  if(q.monitoring)$('study-line').textContent+=' · За 7 дней свежие данные в '+q.monitoring.ready+' из '+q.monitoring.expected+' минут';
+  if(q.monitoring){
+   const {ready,minutes,expected}=q.monitoring;
+   $('study-line').textContent+=' · За 7 дней записано '+minutes+' из '+expected+' мин, со свежими данными '+ready+' мин';
+  }
   cells('study-tests',['Стратегия','Сторона','Состояние','Сделок вне выборки','Нижняя граница R','PF'],q.tests.map(x=>[x.strategy,x.side,x.status,x.n,num(x.lower),num(x.pf)]));
   cells('study-table',['Стратегия','Сторона','Режим','Наблюдения','Среднее R'],q.groups.map(x=>[x.strategy,x.side,x.regime,x.n,num(x.avg)]));
  }else{
   const [d,h,b,t]=await Promise.all(['storage/status','storage/history','backups','storage/retention'].map(k=>requestOps(k)));
-  chips('disk-cards',['Диск '+d.percent+'%','Свободно '+gb(d.free),'Порог '+d.level+'%',...(d.capped.length?['Лимиты '+d.capped.join(', ')]:[]),'CPU '+d.cpu+'%','Память процесса '+gb(d.ram),'Пропусков '+d.dropped]);
+  chips('disk-cards',['Диск '+d.percent+'%','Свободно '+dataSize(d.free),d.level?'Порог заполнения '+d.level+'%':'Диск в норме',...(d.capped.length?['Лимиты '+d.capped.join(', ')]:[]),'CPU '+d.cpu+'%','Память процесса '+dataSize(d.ram),'Пропущено пакетов БД '+d.dropped,'Резервных копий '+b.length]);
   chart('disk-chart',h.map(v=>v[1]).reverse());
   const last=h.at(-1),rate=last&&h[0][0]-last[0]>3600?(h[0][1]-last[1])/(h[0][0]-last[0])*86400:null;
-  $('disk-summary').textContent=(d.error||'')+' Рост за сутки по диску — '+(rate===null?'сбор данных':gb(rate))+' · до 90% — '+(rate>0?Math.max(0,Math.floor((d.total*.9-d.used)/rate))+' дн.':'—')+' · проверка '+(d.next_check>300?new Date(d.next_check*1000).toLocaleString():'ожидается');
+  $('disk-summary').textContent=(d.error||'')+' Рост за сутки по диску — '+(rate===null?'сбор данных':dataSize(rate))+' · до 90% — '+(rate>0?Math.max(0,Math.floor((d.total*.9-d.used)/rate))+' дн.':'—')+' · следующая проверка '+(d.next_check>300?new Date(d.next_check*1000).toLocaleString():'ожидается');
+  if(d.last_cleanup)$('disk-summary').textContent+=' · последняя очистка '+new Date(d.last_cleanup*1000).toLocaleString();
   const names={account:'Базы и счёт',market:'Рынок',orderbook:'Стакан и поток',ml:'Модели',research:'Исследования',logs:'Журналы',backups:'Копии',temp:'Временные файлы'};
-  cells('disk-table',['Категория','Использовано','Бюджет','Срок, дни'],Object.entries(d.budget_gb).map(([k,v])=>[names[k],gb(d.sizes[k]||0),v+' ГБ',t.days[k]??(k==='account'?'история бессрочно':'ротация')]));
+  cells('disk-table',['Категория','Использовано','Бюджет','Срок, дни'],Object.entries(d.budget_gb).map(([k,v])=>[names[k],dataSize(d.sizes[k]),v+' ГБ',t.days[k]??(k==='account'?'история бессрочно':'ротация')]));
   $('backup-list').replaceChildren(...b.map(n=>new Option(n,n)));
  }
  }catch(e){showToast('Ошибка',e.message,'loss')}
@@ -662,7 +651,7 @@ async function operate(path,prompt){
  if(prompt&&!confirm(prompt))return;
  try{
   const r=await requestOps(path,'POST');
-  if(path.endsWith('preview'))$('disk-plan').textContent='К удалению '+r.files+' файлов ('+gb(r.bytes)+') и '+r.rows+' строк. В архив перейдёт '+r.archive+' сделок.';
+  if(path.endsWith('preview'))$('disk-plan').textContent='К удалению '+r.files+' файлов ('+dataSize(r.bytes)+') и '+r.rows+' строк. В архив перейдёт '+r.archive+' сделок.';
   else showToast('Готово',r.restart_required?'Перезапустите контейнер':'Операция завершена','profit');
   await loadOps(path.startsWith('risk')?'lab':'disk');
  }catch(e){showToast('Ошибка',e.message,'loss')}

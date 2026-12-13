@@ -206,6 +206,42 @@ def test_manual_does_not_bypass_gate(account):
     assert bot.paper_engine.balance == 500
 
 
+def test_panel_distinguishes_research_from_blocked_entry(account):
+    import market
+    import research
+    from types import SimpleNamespace
+
+    now = time.time()
+    symbol = "BTCUSDT"
+    account.store = SimpleNamespace(level=0, heavy=True)
+    account.market = market.Market(bot.DATA, account.store)
+    account.lab = research.Lab(account.db_conn, account.market)
+    info = bot.process_tick(symbol, now)
+    assert info["entry_state"] == "observing"
+    assert info["strat_active"] == "OFF" and info["calc_qty"] == 0
+    assert bot.AWAITING_VALIDATION in info["status"]
+    assert bot.paper_engine.balance == 500
+
+    account.guard["halted"] = True
+    info = bot.process_tick(symbol, now + 1)
+    assert info["entry_state"] == "blocked" and "стоп по просадке" in info["status"]
+    stale = bot.process_tick(symbol, now + 10)
+    assert stale["entry_state"] == "blocked" and "стакана" in stale["status"]
+
+
+def test_panel_reports_actual_contract_minimum(account, monkeypatch):
+    bot.CONFIG["strategy"] = "TREND"
+    account.frames["BTCUSDT"]["info"]["min_value"] = 1_000_000
+    monkeypatch.setattr(bot, "signals", lambda *args: [])
+    now = time.time()
+    assert bot.process_tick("BTCUSDT", now)["entry_state"] == "waiting"
+    sig = Signal("Buy", 100.01, 99, 102, "test", market=True)
+    monkeypatch.setattr(bot, "signals", lambda *args: [sig])
+    info = bot.process_tick("BTCUSDT", now + 1)
+    assert info["entry_state"] == "blocked" and "минимума контракта" in info["status"]
+    assert not account.open_positions
+
+
 def test_drawdown_latch_saved_and_stop_still_works(account):
     assert not place(Signal("Buy", 100.01, 99, 102, "test", market=True))
     account.guard["peak"] = 700
@@ -247,6 +283,7 @@ def test_admitted_direction_can_trade_and_exit_under_disk_pressure(
     frame["reg"].update(adx=35, slope=0.01 if side == "Buy" else -0.01, percentile=0.7)
     bot.tick(now)
     assert account.open_positions[s]["side"] == side
+    assert account.last_book[s]["entry_state"] == "accepted"
     assert account.open_positions[s]["meta"]["risk"] <= 3.75
     account.store.level = 95
     account.store.heavy = False
@@ -254,6 +291,7 @@ def test_admitted_direction_can_trade_and_exit_under_disk_pressure(
     account.orderbooks[s] = dict(bids={px: 1}, asks={px + 0.01: 1})
     bot.tick(now + 1)
     assert not account.open_positions
+    assert account.last_book[s]["entry_state"] == "managed"
     assert account.stats["total_pnl"] < 0
 
 

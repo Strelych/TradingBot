@@ -90,3 +90,30 @@ def test_next_day_rescans(tmp_path, monkeypatch):
     with pytest.raises(Done):
         asyncio.run(m.schedule(None, apply))
     assert m.universe["day"] == today and m.universe["symbols"] == ["B"]
+
+
+def test_writer_recovers_without_erasing_other_errors_or_drops(tmp_path, monkeypatch):
+    m = market.Market(tmp_path, None)
+    m.errors["poll"] = "offline"
+
+    async def one_batch(delay):
+        if not m.queue:
+            raise asyncio.CancelledError
+
+    def fail_write(batch):
+        raise OSError("disk full")
+
+    def send_batch():
+        m.queue.append(("ticks", [123, "BTCUSDT", []]))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(m.writer())
+
+    monkeypatch.setattr(asyncio, "sleep", one_batch)
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "write", fail_write)
+        send_batch()
+    assert m.errors["write"] == "disk full"
+    send_batch()
+    assert m.dropped == 1
+    assert m.errors == {"poll": "offline"}
+    assert (tmp_path / "ticks" / "0.jsonl.gz").is_file()

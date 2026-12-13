@@ -131,6 +131,8 @@ class Market:
                 except OSError as err:
                     self.dropped += len(batch)
                     self.errors["write"] = str(err)
+                else:
+                    self.errors.pop("write", None)
 
     async def schedule(self, get, apply):
         while True:
