@@ -32,7 +32,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.8.0-paper"
+VERSION = "v14.8.1-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -837,6 +837,11 @@ class PendingOrder:
         self.created_at = time.time()
 
     def to_dict(self):
+        now = time.time()
+        quote = None
+        if fresh_book(self.symbol, now):
+            book = state.orderbooks[self.symbol]
+            quote = min(book["asks"]) if self.side == "Buy" else max(book["bids"])
         return {
             "order_id": self.order_id,
             "symbol": self.symbol,
@@ -844,7 +849,8 @@ class PendingOrder:
             "price": round_price(self.price),
             "qty": self.qty,
             "reason": self.reason,
-            "age_sec": round(time.time() - self.created_at, 1),
+            "age_sec": round(now - self.created_at, 1),
+            "current_price": quote,
             "margin": round(self.margin, 2),
             "tp_price": round_price(self.tp),
             "sl_price": round_price(self.sl),

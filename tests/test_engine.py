@@ -373,6 +373,17 @@ def test_admitted_direction_can_trade_and_exit_under_disk_pressure(
     assert account.stats["total_pnl"] < 0
 
 
+@pytest.mark.parametrize("side,quote", [("Buy", 100.01), ("Sell", 99.99)])
+def test_pending_quote_uses_executable_side_and_expires(account, side, quote):
+    po = bot.PendingOrder(1, "BTCUSDT", side, 100, 1, "test", 10, 0, 100, 99, 102, "GRID")
+    assert po.to_dict()["current_price"] == quote
+    account.orderbooks["BTCUSDT"] = dict(bids={100.99: 1}, asks={101.01: 1})
+    assert po.to_dict()["current_price"] == pytest.approx(quote + 1)
+    assert po.to_dict()["price"] == 100
+    account.last_update_time["BTCUSDT"] = 0
+    assert po.to_dict()["current_price"] is None
+
+
 def test_partial_limit_releases_unused_reserve(account):
     order = bot.paper_engine.place_limit_order("BTCUSDT", "Buy", 1, 100, 2)
     po = bot.PendingOrder(

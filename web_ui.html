@@ -318,10 +318,15 @@ function setStrategy(sym,val){post('/api/pairs/'+sym,{strategy:val}).then(()=>{l
 function setAdapterMode(sym,mode){post('/api/adapter/mode/'+sym+'/'+mode).then(loadAdapt).catch(reportError)}
 function rollback(v){if(confirm('Вернуть настройки пар к версии '+v+'?'))post('/api/config_rollback/'+v).then(loadAdapt).catch(reportError)}
 function fullReset(){if(!confirm('Полный сброс: стартовый баланс из настроек, история перейдёт в архив (knowledge.db сохранится). Продолжить?'))return;fetch('/api/reset',{method:'POST'}).then(()=>{notify('♻️ Сброс','выполнен','info');loadHistory(true)})}
+function renderTickSection(name, render){
+ try{render()}catch(error){console.error('Ошибка обновления: '+name,error)}
+}
 function handle(data){
  if(data.type==='state'){setTrading(!!data.is_trading)}
  else if(data.type==='ack'){if(data.action==='start')setTrading(true);if(data.action==='stop')setTrading(false)}
  else if(data.type==='ticker_update'){
+  renderTickSection('позиции',()=>renderPositions(data.open_positions||[]));
+  renderTickSection('заявки',()=>renderPending(data.pending_orders||[]));
   setTrading(data.is_trading);
   if(data.health){
    const f=$('feed-status'),m=data.health;
@@ -351,10 +356,17 @@ function handle(data){
    reconcile($('market-grid'),items,it=>it.symbol,it=>createMarket(it.symbol),updateMarket);
    const observing=items.filter(it=>it.info.entry_state==='observing').length;
    $('market-summary').textContent='Пар '+items.length+' · '+(data.health?.practice?'ждут сигнала '+items.filter(it=>it.info.entry_state==='waiting').length:'ждут допуска '+observing)}
-  renderPositions(data.open_positions||[]);renderPending(data.pending_orders||[])}}
+ }}
 function setTrading(v){const el=$('trade-status');if(v){el.className='status-badge status-trading';el.textContent='▶️ Входы разрешены'}else{el.className='status-badge status-idle';el.textContent='⏸️ Входы выключены'}}
 function reconcile(container,items,keyFn,createFn,updateFn){const ex=new Map();Array.from(container.children).forEach(el=>{if(el.dataset&&el.dataset.key)ex.set(el.dataset.key,el)});
- const seen=new Set();items.forEach(item=>{const key=String(keyFn(item));seen.add(key);let el=ex.get(key);if(!el){el=createFn(item);el.dataset.key=key;container.appendChild(el)}updateFn(el,item)});
+ const seen=new Set();items.forEach(item=>{
+  const key=String(keyFn(item));seen.add(key);
+  renderTickSection(container.id+' / '+key,()=>{
+   let el=ex.get(key);
+   if(!el){el=createFn(item);el.dataset.key=key;container.appendChild(el)}
+   updateFn(el,item);
+  });
+ });
  ex.forEach((el,key)=>{if(!seen.has(key))el.remove()})}
 function createMarket(sym){const c=document.createElement('div');c.className='market-card';
  c.innerHTML='<div class="market-header"><span class="symbol">'+sym+'</span><span class="signal signal-HOLD">HOLD</span></div>'+
@@ -394,7 +406,7 @@ function updateMarket(el,it){const i=it.info;const prevPrice=el._lastPrice||0;el
  askBars.forEach((bar,idx)=>{const w=askWalls[idx];if(w){const pct=Math.min(100,(w.volume/maxVol)*100);bar.style.width=pct+'%';bar.parentElement.title=formatPrice(w.price)+' ×'+w.volume+' ('+Math.floor(w.age)+'с)'}else{bar.style.width='0%'}});
  el.querySelector('.m-wall').textContent=walls.map(w=>(w.side==='bid'?'🟢':'🔴')+' '+formatPrice(w.price)+' ×'+w.volume+' ('+Math.floor(w.age)+'с)').slice(0,4).join('  ');
  const bo=el.querySelector('.m-bo');
- if(i.breakout&&i.breakout.active){bo.style.display='inline-block';bo.className='bo-badge'+(i.breakout.side==='Sell'?' down':'');
+ if(i.breakout&&i.breakout.active){bo.style.display='inline-block';bo.classList.toggle('down',i.breakout.side==='Sell');
   bo.textContent='🚀 BREAKOUT '+(i.breakout.side==='Buy'?'↑':'↓')+' диапазон '+(i.breakout.range_pct*100).toFixed(1)+'% объём ×'+i.breakout.vol_ratio}
  else bo.style.display='none';
  const sel=el.querySelector('.m-strat');if(document.activeElement!==sel)sel.value=i.strat_set||'AUTO';
@@ -419,7 +431,8 @@ function updatePosition(el,p){const pnl=p.current_pnl||0;const e=el.querySelecto
  el.querySelector('.d-entry').innerHTML='<strong>Вход:</strong> '+formatPrice(p.entry_price);
  el.querySelector('.d-now').innerHTML='<strong>Сейчас:</strong> '+formatPrice(p.current_price);
  el.querySelector('.d-qty').innerHTML='<strong>Кол-во:</strong> '+p.qty;
- el.querySelector('.d-time').innerHTML='<strong>Время:</strong> '+formatDuration(p.hold_time_sec);
+ const seconds=Math.floor(p.hold_time_sec||0);
+ el.querySelector('.d-time').innerHTML='<strong>Время:</strong> '+(seconds>=3600?Math.floor(seconds/3600)+'ч '+pad(Math.floor(seconds/60)%60)+'м '+pad(seconds%60)+'с':formatDuration(seconds));
  el.querySelector('.d-tp').innerHTML='<span style="color:#3fb950"><strong>TP:</strong> '+formatPrice(p.tp_price)+'</span>';
  el.querySelector('.d-sl').innerHTML='<span style="color:#f85149"><strong>SL:</strong> '+formatPrice(p.sl_price)+'</span>';
  el.querySelector('.d-margin').innerHTML='<strong>Маржа:</strong> $'+(p.margin_used||0).toFixed(2);
@@ -427,17 +440,22 @@ function updatePosition(el,p){const pnl=p.current_pnl||0;const e=el.querySelecto
  el.querySelector('.d-liq').textContent='Расч. ликвидация '+formatPrice(p.meta?.liquidation);
  el.querySelector('.d-notional').innerHTML='<strong>Номинал:</strong> $'+(p.notional||0).toFixed(0)}
 function renderPending(list){$('pending-count').textContent='('+list.length+')';$('pending-empty').style.display=list.length?'none':'block';
- reconcile($('pending-list'),list,po=>po.order_id,po=>createPending(po),updatePending)}
+ reconcile($('pending-list'),list,po=>[po.order_id,po.symbol,po.side,po.strategy].join('/'),po=>createPending(po),updatePending)}
 function createPending(po){const c=document.createElement('div');c.className='pending-card';
  c.innerHTML='<div class="pending-header"><div><span class="symbol" style="margin-right:8px">'+po.symbol+'</span>'+
  '<span class="position-side '+(po.side==='Buy'?'side-buy':'side-sell')+'">'+(po.side==='Buy'?'🟢 BUY':'🔴 SELL')+'</span>'+
  '<span class="strat-badge">'+po.strategy+'</span></div><div style="display:flex;gap:6px;align-items:center"><span class="pending-age">⏳ 0с</span>'+
  '<button class="btn btn-close" onclick="cancelPending('+po.order_id+')">✖</button></div></div>'+
  '<div class="pending-details"><div class="position-detail d-price"></div><div class="position-detail d-qty"></div>'+
+ '<div class="position-detail pending-quote"></div><div class="position-detail pending-gap"></div>'+
  '<div class="position-detail d-tp"></div><div class="position-detail d-sl"></div></div>'+
  '<div class="pending-reason">💡 '+(po.reason||'')+'</div>';return c}
 function updatePending(el,po){el.querySelector('.pending-age').textContent='⏳ '+(po.age_sec||0)+'с';
- el.querySelector('.d-price').innerHTML='<strong>Цена:</strong> '+formatPrice(po.price);
+ el.querySelector('.d-price').innerHTML='<strong>Лимит:</strong> '+formatPrice(po.price);
+ const buy=po.side==='Buy',price=po.current_price;
+ const gap=price>0?Math.max(0,(buy?price-po.price:po.price-price)/price*100):null;
+ el.querySelector('.pending-quote').textContent=(buy?'Ask: ':'Bid: ')+formatPrice(price);
+ el.querySelector('.pending-gap').textContent='До лимита: '+(gap==null?'—':gap.toFixed(3)+'%');
  el.querySelector('.d-qty').innerHTML='<strong>Кол-во:</strong> '+po.qty;
  el.querySelector('.d-tp').innerHTML='<strong>TP:</strong> '+formatPrice(po.tp_price);
  el.querySelector('.d-sl').innerHTML='<strong>SL:</strong> '+formatPrice(po.sl_price)}
