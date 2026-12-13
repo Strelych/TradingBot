@@ -206,6 +206,84 @@ def test_manual_does_not_bypass_gate(account):
     assert bot.paper_engine.balance == 500
 
 
+def practice_setup(account, now):
+    import market, research, storage
+
+    s = "BTCUSDT"
+    account.start_time = now
+    account.store = storage.Store(bot.DATA)
+    account.store.heavy = True
+    account.store.level = 0
+    account.auto_pairs = True
+    account.market = market.Market(bot.DATA, account.store)
+    account.market.universe = dict(day=int(now // 86400) * 86400, verified=True, symbols=[s])
+    account.market.metrics[s] = dict(ts=now)
+    account.lab = research.Lab(account.db_conn, account.market)
+    account.frames[s]["reg"].update(adx=35, slope=0.01, percentile=0.7)
+    bot.CONFIG["paper_exploration"] = True
+    return s
+
+
+def test_practice_market_entry_and_exit_no_qualification(account):
+    now = time.time()
+    s = practice_setup(account, now)
+    bot.tick(now)
+    p = account.open_positions[s]
+    assert 0 < p["meta"]["risk"] <= 0.001 * 500
+    assert p["meta"]["lane"] == "practice"
+    assert not account.lab.approved
+    assert not account.lab.winner(s, now)["eligible"]
+    assert not any(t["candidate"] for t in account.lab.open.values())
+    account.orderbooks[s] = dict(bids={95: 1}, asks={95.01: 1})
+    bot.tick(now + 1)
+    assert not account.open_positions and account.stats["total_trades"] == 1
+    assert account.db_conn.execute("SELECT SUM(candidate) FROM trials").fetchone()[0] == 0
+    report = asyncio.run(bot.research_report())
+    assert len(report["progress"]) == 14 and report["practice"]
+    trend = next(x for x in report["progress"] if x["strategy"] == "TREND" and x["side"] == "Buy")
+    assert trend["count"] == 1 and trend["net"] < 0 and not trend["approved"]
+
+
+@pytest.mark.parametrize("block", ["stop", "stale", "unverified", "strict", "manual_off", "pause", "spread"])
+def test_practice_obeys_controls(account, block):
+    now = time.time()
+    s = practice_setup(account, now)
+    if block == "stop":
+        account.guard["halted"] = True
+    elif block == "stale":
+        account.market.metrics[s]["ts"] -= 200
+    elif block == "unverified":
+        account.market.universe["verified"] = False
+    elif block == "strict":
+        bot.CONFIG["paper_exploration"] = False
+    elif block == "manual_off":
+        bot.CONFIG["strategy"] = "OFF"
+    elif block == "pause":
+        account.is_trading = False
+    else:
+        account.orderbooks[s] = dict(bids={99: 1}, asks={101: 1})
+    bot.tick(now)
+    assert not account.open_positions and not account.pending_orders
+    assert not account.loop_errors
+
+
+def test_practice_grid_and_strict_switch(account):
+    now = time.time()
+    s = practice_setup(account, now)
+    account.frames[s]["reg"].update(adx=15, slope=0)
+    account.frames[s]["channel"] = None
+    account.lab.signature = bot.validation.signature(bot.CONFIG)
+    old = account.lab.signature
+    bot.tick(now)
+    assert len(account.pending_orders) == 1
+    assert account.pending_orders[0].strategy == "GRID"
+    bot.CONFIG["paper_exploration"] = False
+    bot.settings_changed()
+    assert account.lab.signature == old
+    assert not account.pending_orders and not account.lab.winner(s, now)
+    assert bot.paper_engine.balance == pytest.approx(500)
+
+
 def test_panel_distinguishes_research_from_blocked_entry(account):
     import market
     import research

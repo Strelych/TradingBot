@@ -12,6 +12,44 @@ from storage import DAY, atomic
 log = logging.getLogger(__name__)
 
 
+class RestPacer:
+    """One budget for scans, indicators and candles. Never burst after a stall."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.next_request = self.blocked_until = 0.0
+        self.requests = self.limits = 0
+
+    async def acquire(self):
+        async with self.lock:
+            while True:
+                delay = max(self.blocked_until, self.next_request) - time.monotonic()
+                if delay <= 0:
+                    break
+                await asyncio.sleep(delay)
+            self.next_request = time.monotonic() + 0.18
+            self.requests += 1
+
+    def pause(self, headers, minimum):
+        delay = minimum
+        for key, scale, base in (
+            ("Retry-After", 1, 0),
+            ("X-Bapi-Limit-Reset-Timestamp", 1000, time.time()),
+        ):
+            try:
+                delay = max(delay, float(headers.get(key, 0)) / scale - base)
+            except (TypeError, ValueError):
+                pass
+        self.blocked_until = max(self.blocked_until, time.monotonic() + delay + 0.1)
+
+    def report(self):
+        return dict(
+            requests=self.requests,
+            limits=self.limits,
+            wait=round(max(0, self.blocked_until - time.monotonic()), 1),
+        )
+
+
 def turnover(rows, day):
     by_day = {int(r[0]) // 1000: float(r[6]) for r in rows}
     values = [by_day.get(day - i * DAY, 0) for i in range(1, 8)]

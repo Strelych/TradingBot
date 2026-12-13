@@ -135,6 +135,10 @@ class Adapter:
             strat=pick.get("strategy","OFF")
             rm=1 if pick else 0
             reason=(f"Оценка {pick['expected']:.3f} R" if pick else "нет подтверждённого преимущества")
+            if pick.get("lane") == "practice":
+                reason="Учебный вход · риск до 0,1%"
+            elif not pick and self.CONFIG.get("paper_exploration"):
+                reason="Ожидание учебного сигнала"
             self.canary[symbol]=rm
             self.last_decision[symbol]=dict(strategy=strat,risk_mult=rm,reason=reason,ts=now,suggestions=[])
             return

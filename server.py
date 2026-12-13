@@ -32,7 +32,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v14.7.1-paper"
+VERSION = "v14.8.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -126,6 +126,7 @@ CONFIG = {
     "ws_ping_timeout": 10,
     "bybit_base_url": "https://api.bybit.com",
     "autostart": True,
+    "paper_exploration": False,
     "auto_breakout": False,
 }
 config_api.init_config_api(CONFIG, DATA / "config_override.json")
@@ -195,22 +196,36 @@ def rest_fail(msg):
 
 
 async def fetch_json(url, params=None, ep="rest"):
-    if not state.http_session:
-        await init_http_session()
-    if not state.http_session:
-        rest_fail("no http session")
-        return None
+    pacer = state.pacer
     try:
-        async with state.http_session.get(url, params=params) as r:
-            if r.status != 200:
-                rest_fail(f"HTTP {r.status} {ep}")
-                return None
-            data = await r.json()
-            if data.get("retCode") != 0 or not data.get("result", {}).get("list"):
-                rest_fail(f"{ep}: {data.get('retMsg', 'empty data')}")
-                return None
-            _rest_state.update(ok=True, fails=0, last_err="")
-            return data
+        for attempt in range(3):
+            await pacer.acquire()
+            if not state.http_session or state.http_session.closed:
+                await init_http_session()
+            async with state.http_session.get(url, params=params) as r:
+                if r.status == 403:
+                    pacer.pause(r.headers, 600)
+                    pacer.limits += 1
+                    rest_fail(f"HTTP 403 {ep}, пауза 10 мин")
+                    await close_http_session()
+                    return None
+                data = await r.json() if r.status == 200 else {}
+                if r.status == 429 or data.get("retCode") in (10006, 429):
+                    pacer.pause(r.headers, 2 ** (attempt + 1))
+                    pacer.limits += 1
+                    rest_fail(f"Bybit rate limit: {ep}")
+                    continue
+                if r.status != 200:
+                    rest_fail(f"HTTP {r.status} {ep}")
+                    return None
+                if data.get("retCode") != 0 or not data.get("result", {}).get("list"):
+                    rest_fail(f"{ep}: {data.get('retMsg', 'empty data')}")
+                    return None
+                if r.headers.get("X-Bapi-Limit-Status") == "0":
+                    pacer.pause(r.headers, 1)
+                _rest_state.update(ok=True, fails=0, last_err="")
+                return data
+        return None
     except Exception as e:
         rest_fail(f"{type(e).__name__}: {e} [{ep}]")
         return None
@@ -258,6 +273,8 @@ class BotState:
         self.bybit_ws = None
         self.db_conn = self.db_cursor = None
         self.http_session = None
+        self.pacer = market.RestPacer()
+        self.candle_cache = {}
         self.sym_info = {}
         self.ws_connected = False
         self.support_resistance = {s: {} for s in CONFIG["symbols"]}
@@ -507,6 +524,11 @@ def round_tick(price, info):
 
 
 async def get_klines(symbol, interval, limit):
+    # Only closed bars are used. The forming bar is a boundary sentinel.
+    key = symbol, interval
+    cached = state.candle_cache.get(key)
+    if cached and cached[0] == limit and cached[1] > time.time():
+        return cached[2]
     data = await fetch_json(
         f"{CONFIG['bybit_base_url']}/v5/market/kline",
         {"category": "linear", "symbol": symbol, "interval": interval, "limit": limit},
@@ -525,6 +547,9 @@ async def get_klines(symbol, interval, limit):
     ):
         rest_fail(f"stale candle {symbol} {interval}")
         return []
+    if len(kl) >= 50:
+        expiry = int(kl[-1][0]) / 1000 + int(interval) * 60
+        state.candle_cache[key] = (limit, expiry, kl)
     return kl
 
 
@@ -653,7 +678,9 @@ async def refresh_symbol(symbol):
     if not info:
         return
     bars = await asyncio.gather(*(get_klines(symbol, tf, limit) for tf in periods))
-    if all(len(group) >= 50 for group in bars):
+    now = time.time()
+    if all(len(group) >= 50 and now < int(group[-1][0]) / 1000 + int(tf)*60
+           for tf, group in zip(periods, bars)):
         publish_frame(symbol, info, dict(zip(periods, bars)))
 
 
@@ -946,6 +973,9 @@ async def apply_symbols(changes, automatic=False):
         wall_tracker.walls.setdefault(x, {})
         logger.info(f"➕ Пара добавлена: {x}")
     for x in old - new:
+        for key in list(state.candle_cache):
+            if key[0] == x:
+                del state.candle_cache[key]
         if hasattr(state, "lab"):
             state.lab.retire(x)
             for cache in [
@@ -990,9 +1020,11 @@ config_api.symbols_hook = apply_symbols
 
 def settings_changed():
     if hasattr(state, "lab"):
-        state.lab.signature = validation.signature(CONFIG, not state.auto_pairs)
-        state.lab.approved.clear()
-        state.lab.reports = []
+        signature = validation.signature(CONFIG, not state.auto_pairs)
+        if state.lab.signature != signature:
+            state.lab.signature = signature
+            state.lab.approved.clear()
+            state.lab.reports = []
         state.lab.ranks.clear()
         state.lab.last.clear()
     adapter.adapter.invalidate()
@@ -1656,6 +1688,7 @@ def roll_day(now):
 
 
 AWAITING_VALIDATION = "нет допуска по независимым данным"
+AWAITING_PRACTICE = "ожидание подходящего учебного сигнала"
 
 
 def block_reason(symbol, now, spread, frame, active, fee=0):
@@ -1673,11 +1706,6 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         return "недостаточно места"
     if hasattr(state, "lab") and not state.store.heavy:
         return "временная пауза проверки данных"
-    if (
-        hasattr(state, "lab")
-        and state.lab.winner(symbol, now).get("strategy") != active
-    ):
-        return AWAITING_VALIDATION
     if getattr(state, "auto_pairs", False):
         universe = state.market.universe
         if (
@@ -1690,6 +1718,10 @@ def block_reason(symbol, now, spread, frame, active, fee=0):
         return "входы выключены"
     if not frame or now - frame["ts"] > 60:
         return "нет свежих свечей или параметров контракта"
+    if hasattr(state, "lab") and state.lab.winner(symbol, now).get("strategy") != active:
+        if CONFIG["paper_exploration"] and get_param(symbol, "strategy") != "OFF":
+            return AWAITING_PRACTICE
+        return AWAITING_VALIDATION
     if active == "OFF" or eff_risk_mult(symbol, active) <= 0:
         return (
             adapter.adapter.last_decision.get(symbol, {}).get(
@@ -1815,8 +1847,18 @@ def fill(po, now, frame):
 
 
 def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
-    if hasattr(state, "lab") and state.lab.winner(symbol, now).get("side") != sig.side:
+    pick = state.lab.winner(symbol, now) if hasattr(state, "lab") else {}
+    if hasattr(state, "lab") and pick.get("side") != sig.side:
         return "направление не подтверждено"
+    practice = pick.get("lane") == "practice"
+    if practice and not CONFIG["paper_exploration"]:
+        return AWAITING_VALIDATION
+    if practice and not sig.market:
+        # Reserve slots for market signals instead of filling the book with one grid.
+        if any(po.symbol == symbol for po in state.pending_orders):
+            return "учебная заявка уже выставлена"
+        if len(state.pending_orders) >= max(1, CONFIG["max_open_positions"] // 2):
+            return "резерв мест для рыночных сигналов"
     if get_param(symbol, "allowed_side") not in ("BOTH", sig.side):
         return "сторона запрещена"
     if any(
@@ -1899,9 +1941,9 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     equity = state.guard.get(
         "equity", state.stats["initial_balance"] + state.stats["total_pnl"]
     )
-    pick = state.lab.winner(symbol, now) if hasattr(state, "lab") else {}
     fraction = risk.budget(
-        pick.get("lower", 0.1), frame["reg"].get("vol_rel", 1), state.guard.get("dd", 0)
+        0.0 if practice else pick.get("lower", 0.1),
+        frame["reg"].get("vol_rel", 1), state.guard.get("dd", 0)
     )
     fraction = min(fraction, get_param(symbol, "max_risk_pct")) * min(1, rm)
     if sig.level:
@@ -1954,6 +1996,7 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask):
     )
     po.meta = dict(
         plan,
+        lane="practice" if practice else "validated" if pick else "demo",
         version=adapter.adapter.version,
         regime=frame["reg"].get("regime"),
         estimate=pick,
@@ -2171,6 +2214,8 @@ def process_tick(symbol, now):
     # Report the actual gate for this tick. A hypothetical order size cannot
     # distinguish a disabled strategy from insufficient funds.
     entry_state = "observing" if reason == AWAITING_VALIDATION else "blocked"
+    if reason == AWAITING_PRACTICE:
+        entry_state = "waiting"
     if closed:
         entry_state = "managed"
         reason = "выход из позиции"
@@ -2265,6 +2310,7 @@ def market_health(now):
         paper=True,
         eligible=sum(state.lab.approved.values()) if hasattr(state, "lab") else None,
         shadow=len(state.lab.open) if hasattr(state, "lab") else None,
+        practice=hasattr(state, "lab") and CONFIG["paper_exploration"],
         risk_halt=bool(state.guard.get("daily") or state.guard.get("halted")),
         ws_connected=state.ws_connected,
         fresh=sum(fresh_book(s, now) for s in CONFIG["symbols"]),
@@ -2279,6 +2325,7 @@ def market_health(now):
         rest_ok=_rest_state["ok"],
         rest_fails=_rest_state["fails"],
         rest_last_error=_rest_state["last_err"],
+        rest_budget=state.pacer.report(),
     )
 
 
@@ -2336,7 +2383,7 @@ def tick(now):
     if hasattr(state, "lab"):
         symbols = sorted(
             symbols,
-            key=lambda s: state.lab.winner(s, now).get("lower", 0),
+            key=lambda s: state.lab.winner(s, now).get("lower") or 0,
             reverse=True,
         )
     for symbol in symbols:
@@ -2615,6 +2662,9 @@ async def research_report():
         return dict(shadow=0, groups=[], tests=[], status="demo")
     return dict(
         shadow=len(lab.open),
+        progress=lab.progress(time.time()),
+        practice=CONFIG["paper_exploration"],
+        rest_budget=state.pacer.report(),
         groups=[
             dict(
                 strategy=a,

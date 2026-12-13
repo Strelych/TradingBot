@@ -16,7 +16,7 @@ N_TESTS = 2 * len(STRATEGIES)
 
 
 def signature(cfg, manual=False):
-    values = {k: v for k, v in cfg.items() if k not in ("symbols", "autostart")}
+    values = {k: v for k, v in cfg.items() if k not in ("symbols", "autostart", "paper_exploration")}
     values["universe"] = sorted(cfg["symbols"]) if manual else "top20"
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
 

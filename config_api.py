@@ -100,6 +100,12 @@ CONFIG_META: Dict[str, Dict[str, Any]] = {
         "step": 1,
         "desc": "Ping WS таймаут.",
     },
+    "paper_exploration": {
+        "group": "Система",
+        "type": "bool",
+        "default": False,
+        "desc": "Учебные входы на виртуальном счёте Bybit до строгого допуска. Риск до 0,1% на сигнал. Не влияет на независимую проверку.",
+    },
     "autostart": {
         "group": "Система",
         "type": "bool",

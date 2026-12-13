@@ -17,6 +17,7 @@ STRATEGIES = (
     "MEAN_REVERSION",
 )
 UNSAFE = {"panic", "illiquid", "uncertain", "high_vol"}
+SAMPLE_TARGET = 100
 FIELDS = (
     "atr_pct",
     "percentile",
@@ -277,11 +278,9 @@ class Lab:
                     permitted=permitted,
                 )
                 metrics = estimate(self.samples[a, sig.side, reg], s, hour)
-                candidate = (
+                viable = (
                     permitted
                     and reg not in UNSAFE
-                    and metrics["n"] >= 100
-                    and metrics["lower"] > 0
                     and sign * (sig.tp - entry) > cost
                     and (
                         a == "GRID"
@@ -289,18 +288,31 @@ class Lab:
                         >= risk * cfg["min_reward_risk"]
                     )
                 )
-                eligible = (
-                    candidate
-                    and now - self.checked < 7200
+                candidate = (
+                    viable and metrics["n"] >= SAMPLE_TARGET and metrics["lower"] > 0
+                )
+                selected = (
+                    viable
                     and manual in ("AUTO", a)
                     and (manual != "AUTO" or a != "BREAKOUT" or cfg["auto_breakout"])
+                )
+                eligible = (
+                    selected
+                    and candidate
+                    and now - self.checked < 7200
                     and self.approved.get((a, sig.side), False)
+                )
+                # This lane never marks a trial as a validation candidate.
+                practice = (
+                    cfg.get("paper_exploration", False) and selected and x["fresh"]
                 )
                 ranks.append(
                     dict(
                         strategy=a,
                         side=sig.side,
                         eligible=bool(eligible),
+                        practice=bool(practice),
+                        market_order=sig.market,
                         prediction=prediction,
                         model=vector["model"],
                         **metrics,
@@ -358,11 +370,56 @@ class Lab:
         ranks.sort(
             key=lambda r: (
                 r["eligible"],
+                r["practice"] and r["market_order"],
+                r["practice"],
                 r["lower"] if r["lower"] is not None else -1e9,
             ),
             reverse=True,
         )
         self.ranks[s] = dict(ts=now, regime=reg, features=x, candidates=ranks)
+
+    def progress(self, now):
+        """Track the sample floor separately from strict admission and ML training."""
+        reports = {(t["strategy"], t["side"]): t for t in getattr(self, "reports", [])}
+        results = []
+        for strategy in STRATEGIES:
+            for side in ("Buy", "Sell"):
+                groups = {
+                    reg: rows
+                    for (a, d, reg), rows in self.samples.items()
+                    if a == strategy and d == side and rows
+                }
+                usable = {k: len(v) for k, v in groups.items() if k not in UNSAFE}
+                best = max(usable, key=usable.get, default=None)
+                pending = [
+                    p["pending"]
+                    for p in self.open.values()
+                    if p["strategy"] == strategy and p["side"] == side
+                ]
+                report = reports.get((strategy, side), {})
+                stage = report.get("status", "сбор данных")
+                if stage in ("контроль 90 дней", "наблюдение 30 дней"):
+                    days = 90 if stage == "контроль 90 дней" else 120
+                    remaining = max(
+                        0, math.ceil((report["start"] + days * 86400 - now) / 86400)
+                    )
+                    stage += f" · осталось {remaining} дн."
+                results.append(
+                    dict(
+                        strategy=strategy,
+                        side=side,
+                        regime=best,
+                        count=usable.get(best, 0),
+                        target=SAMPLE_TARGET,
+                        total=sum(map(len, groups.values())),
+                        net=sum(v for rows in groups.values() for _, _, v in rows),
+                        pending=sum(pending),
+                        opened=len(pending) - sum(pending),
+                        approved=self.approved.get((strategy, side), False),
+                        stage=stage,
+                    )
+                )
+        return results
 
     def winner(self, s, now):
         row = self.ranks.get(s, {})
@@ -372,4 +429,10 @@ class Lab:
                     (choice["strategy"], choice["side"])
                 ):
                     return choice
+            for choice in row.get("candidates", []):
+                if (
+                    choice.get("practice")
+                    and now - self.market.metrics.get(s, {}).get("ts", 0) < 180
+                ):
+                    return dict(choice, eligible=False, lane="practice")
         return {}
