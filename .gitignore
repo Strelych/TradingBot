@@ -1,40 +1,13 @@
-```
-# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-
-# Logs and temp files
-*.log
-*.tmp
-*.swp
-
-# Environment
-.env
-.env.local
-*.env.*
-
-# Editors
-.vscode/
-.idea/
-
-# Dependencies
+*.py[cod]
 .venv/
-venv/
-node_modules/
-
-# Build artifacts
-dist/
-build/
-target/
-
-# Coverage
-.coverage
-coverage/
-htmlcov/
-
-# Testing
 .pytest_cache/
-.mypy_cache/
-```
+.ruff_cache/
+*.db
+*.db-*
+*.log
+config_override.json
+data/
+.env
+.env.*
+*.tar.gz

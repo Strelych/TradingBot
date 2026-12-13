@@ -1,0 +1,24 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    ports:
+      - "127.0.0.1:${BOT_PORT:-8765}:8765"
+    environment:
+      BOT_FEED: ${BOT_FEED:-bybit}
+      BOT_UNIVERSE: ${BOT_UNIVERSE:-auto}
+    volumes:
+      - bot-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+volumes:
+  bot-data:

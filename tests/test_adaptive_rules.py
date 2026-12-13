@@ -4,7 +4,8 @@
 # 2) MFE=0 -> ужесточение входов (imbalance_confirmation_ticks)
 
 import sys
-sys.path.insert(0, '/workspace')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import analyzer
 
@@ -61,7 +62,7 @@ def test_sl_0_from_6():
     
     m = analyzer.trade_metrics(rows)
     h1, h2 = analyzer.halves(rows)
-    perf = analyzer.perf_by_strategy(rows)
+    perf = analyzer.perf_by_exit(rows)
     
     print(f"  metrics: n={m['n']}, wr={m['wr']}, avg_mfe={m['avg_mfe']}")
     print(f"  perf STOP_LOSS: {perf.get('STOP_LOSS')}")
@@ -83,7 +84,7 @@ def test_sl_0_from_6():
     assert new <= 4.0, f"trend_sl_atr_mult не должен превышать 4.0: {new}"
     
     print("  ✓ Тест пройден\n")
-    return True
+    return
 
 def test_mfe_zero_strict_entry():
     """Тест: MFE≈0 на убытках + WR<30 -> ужесточение входов."""
@@ -123,7 +124,7 @@ def test_mfe_zero_strict_entry():
     
     m = analyzer.trade_metrics(rows)
     h1, h2 = analyzer.halves(rows)
-    perf = analyzer.perf_by_strategy(rows)
+    perf = analyzer.perf_by_exit(rows)
     
     print(f"  metrics: n={m['n']}, wr={m['wr']}, avg_mfe={m['avg_mfe']}")
     
@@ -144,7 +145,7 @@ def test_mfe_zero_strict_entry():
     assert new <= 10, f"imbalance_confirmation_ticks не должен превышать 10: {new}"
     
     print("  ✓ Тест пройден\n")
-    return True
+    return
 
 def test_gross_positive_net_negative():
     """Тест: gross>0, net<=0 -> комиссии съедают, поднять trail_activation_pct."""
@@ -172,7 +173,7 @@ def test_gross_positive_net_negative():
     
     m = analyzer.trade_metrics(rows)
     h1, h2 = analyzer.halves(rows)
-    perf = analyzer.perf_by_strategy(rows)
+    perf = analyzer.perf_by_exit(rows)
     
     print(f"  metrics: n={m['n']}, gross={m['gross']}, net={m['net']}")
     
@@ -193,7 +194,7 @@ def test_gross_positive_net_negative():
     assert new <= 0.02, f"trail_activation_pct не должен превышать 0.02: {new}"
     
     print("  ✓ Тест пройден\n")
-    return True
+    return
 
 def test_no_rules_when_n_less_than_10():
     """Тест: при n<10 правила не применяются."""
@@ -218,7 +219,7 @@ def test_no_rules_when_n_less_than_10():
     
     m = analyzer.trade_metrics(rows)
     h1, h2 = analyzer.halves(rows)
-    perf = analyzer.perf_by_strategy(rows)
+    perf = analyzer.perf_by_exit(rows)
     
     print(f"  metrics: n={m['n']}")
     
@@ -227,7 +228,7 @@ def test_no_rules_when_n_less_than_10():
     assert len(rules) == 0, f"Ожидалось 0 правил при n<10, получено: {len(rules)}"
     
     print("  ✓ Тест пройден\n")
-    return True
+    return
 
 def run_all_tests():
     """Запуск всех тестов."""
@@ -247,8 +248,8 @@ def run_all_tests():
     
     for test in tests:
         try:
-            if test():
-                passed += 1
+            test()
+            passed += 1
         except AssertionError as e:
             print(f"  ✗ ПРОВАЛ: {e}\n")
             failed += 1
