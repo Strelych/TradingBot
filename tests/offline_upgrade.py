@@ -40,6 +40,16 @@ with (
     if frozen:
         baseline = totals(db)
 shutil.copyfile(source / "config_override.json", root / "config_override.json")
+(root / "research").mkdir()
+for filename in ("exit_study.db", "grid_study.db"):
+    path = source / "research" / filename
+    if path.exists():
+        with (
+            closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as src,
+            closing(sqlite3.connect(root / "research" / filename)) as db,
+        ):
+            src.backup(db)
+            assert db.execute("pragma quick_check").fetchone() == ("ok",)
 import server as bot
 import research
 import market
@@ -92,6 +102,13 @@ for i in range(2):
             assert restored["books"][name]["balance"] == book["balance"]
     st.study = exit_study.Observer(st.league)
     st.grid = grid_study.Observer(st.league)
+    if not i:
+        grid_before = st.grid.report()
+        exit_before = st.study.report()
+    else:
+        assert st.grid.report() == grid_before
+        assert st.study.report()["pullback"] == exit_before["pullback"]
+        assert st.study.report()["complete"] == exit_before["complete"]
     # First round-trip the checkpoint exactly, then simulate a disconnected tick.
     if i or not frozen:
         bot.tick(now)

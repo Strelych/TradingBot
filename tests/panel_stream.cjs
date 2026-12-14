@@ -13,7 +13,7 @@ let socket;
 const errors = [];
 w.WebSocket = class { constructor() { socket = this; } };
 w.console.error = (...args) => errors.push(args);
-w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid};');
+w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid,renderPullback};');
 
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
@@ -35,6 +35,11 @@ function tick(i, side) {
 
 try {
   const {hRow,money,aggRows}=w.testView;
+  const pb={accepted:3,long:1,short:2,wins:1,r:-1,stress:-1.3,independent:2,independent_r:-.5};
+  w.testView.renderPullback({start:100,max_cost_r:.25,pending:0,excluded:1,outcomes:{base:pb,cost:{...pb,accepted:2,r:.5}}});
+  assert.match(find('#pb-table').textContent,/-1.500/);
+  w.testView.renderPullback(null);
+  assert.equal(find('#pb-table').textContent,'');
   const gridRow={placed:2,pending:0,cancelled:1,filled:1,partial:0,fill_rate:.5,avg_wait:12.43,
     equity:500.01,positions:0,trades:1,net:.01,avg_r:.04,dd:.002,stress:-.001,
     move30:[-.002,1],move60:[0,0],missed:0,reasons:{'смена стороны':1},blocked:{}};

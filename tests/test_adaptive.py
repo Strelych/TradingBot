@@ -224,7 +224,7 @@ def test_no_admission_on_history(tmp_path):
     from pathlib import Path
 
     files = []
-    for symbol in ("BTCUSDT", "ETHUSDT"):
+    for symbol in ("BTCUSDT", "ETHUSDT", "SUIUSDT", "NEWPAIRUSDT"):
         path = tmp_path / (symbol + ".csv")
         files.append(str(path))
         with path.open("w", newline="") as stream:
@@ -245,6 +245,7 @@ def test_no_admission_on_history(tmp_path):
         ]
     )
     report = json.loads(result)
+    assert "SUIUSDT" in report["symbols"] and "NEWPAIRUSDT" in report["symbols"]
     assert report["initial"] == 500 and not report["admissible"]
     assert report["minutes"] == 3100 and "historical depth" in report["missing"]
 

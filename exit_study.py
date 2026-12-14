@@ -12,6 +12,7 @@ from copy import deepcopy
 
 import risk
 import research
+import pullback_study
 
 log = logging.getLogger(__name__)
 # Version all hypotheses together. Never include these in validation.signature.
@@ -223,6 +224,7 @@ class Study:
                 "SELECT state FROM snapshots WHERE series=?", (self.key,)
             ).fetchone()
         self.data = json.loads(gzip.decompress(row[0])) if row else blank(league.now)
+        self.data.setdefault("pullback", pullback_study.new(league.now))
         self.job = None
         self.pending = []
         self.last = 0
@@ -268,6 +270,10 @@ class Study:
             results={},
             copies={k: deepcopy(clone) for k in RULES},
         )
+        if a == "PULLBACK" and m["decision_time"] >= self.data["pullback"]["start"]:
+            self.data["active"][uid]["pullback"] = pullback_study.decide(
+                p, self.bot.CONFIG, self.data["active"]
+            )
 
     def closed(self, p, ts, net, *, commission, px, reason, valid):
         uid = p["meta"].get("decision")
@@ -280,6 +286,10 @@ class Study:
         book = self.league.main.orderbooks[p["symbol"]]
         mid = (max(book["bids"]) + min(book["asks"])) / 2
         g["results"]["base"] = result(g, p, px, commission, net, mid, reason, ts)
+        if "pullback" in g:
+            pullback_study.settle(
+                self.data["pullback"], g["pullback"], g["d"], g["results"]["base"]
+            )
         # Reprice identical fills. Do not feed this scenario to the selector.
         vip = deepcopy(p)
         vip["entry_commission"] = (
@@ -292,7 +302,9 @@ class Study:
         g["results"]["vip0"] = result(g, vip, px, fee, adjusted, mid, reason, ts)
 
     def drop(self, uid, why):
-        self.data["active"].pop(uid, None)
+        group = self.data["active"].pop(uid, None)
+        if group and "pullback" in group and "base" not in group["results"]:
+            self.data["pullback"]["excluded"] += 1
         self.skip(why)
 
     def finish(self, g, ts):
@@ -469,6 +481,7 @@ class Study:
             self.flush(ts, True)
             self.key = REVISION + ":" + self.league.version
             self.data = blank(ts)
+            self.data["pullback"] = pullback_study.new(ts)
         self.signals(ts)
         for t, _, role, kind, s, a, d, uid, why, body in self.league.events[offset:]:
             if role == "main" and kind in ("executable", "fill", "closed"):
@@ -557,6 +570,13 @@ class Study:
             complete=data["complete"],
             skipped=data["skipped"],
             variants=table,
+            pullback=dict(
+                data["pullback"],
+                pending=sum(
+                    "pullback" in g and "base" not in g["results"]
+                    for g in data["active"].values()
+                ),
+            ),
             rules=RULES,
             reference=VIP0,
             fees=dict(

@@ -36,7 +36,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.2.0-paper"
+VERSION = "v15.2.1-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -538,12 +538,65 @@ def round_tick(price, info):
     return round(round(price / tick) * tick, 12)
 
 
+CANDLE_INTERVALS = ("1", "5", "15", "60", "240")
+
+
+async def candle_topics(ws, op, symbols):
+    topics = [f"kline.{tf}.{s}" for s in symbols for tf in CANDLE_INTERVALS]
+    for i in range(0, len(topics), 20):
+        await ws.send(json.dumps({"op": op, "args": topics[i : i + 20]}))
+
+
+def confirmed_candle(topic, row, now):
+    """Advance exactly one contiguous bar. REST bootstraps and repairs gaps."""
+    try:
+        _, tf, symbol = topic.split(".")
+        key = symbol, tf
+        cached = state.candle_cache.get(key)
+        if (
+            not cached
+            or tf not in CANDLE_INTERVALS
+            or symbol not in CONFIG["symbols"]
+            or row["confirm"] is not True
+            or str(row["interval"]) != tf
+        ):
+            return
+        limit, expiry, bars = cached
+        start = int(row["start"])
+        width = int(tf) * 60000
+        boundary = start + width
+        if (
+            start % width
+            or start != int(bars[-1][0])
+            or boundary != expiry * 1000
+            or int(row["end"]) != boundary - 1
+            or not boundary <= now * 1000 < boundary + width
+        ):
+            return
+        values = [row[k] for k in ("open", "high", "low", "close", "volume")]
+        o, h, low, c, volume = map(float, values)
+        if not (
+            math.isfinite(o + h + low + c + volume)
+            and volume >= 0
+            and 0 < low <= min(o, c) <= max(o, c) <= h
+        ):
+            return
+        # Last row is only a clock sentinel, never passed to indicator calculations.
+        updated = [*bars[:-1], [start, *values], [boundary]][-limit:]
+        state.candle_cache[key] = (limit, (boundary + width) / 1000, updated)
+        state.pacer.candle_ws += 1
+    except (ValueError, KeyError, TypeError, OverflowError):
+        log_warn_throttle("kline", "invalid", "Некорректная свеча WS, ожидаем REST")
+
+
 async def get_klines(symbol, interval, limit):
     # Only closed bars are used. The forming bar is a boundary sentinel.
     key = symbol, interval
     cached = state.candle_cache.get(key)
     if cached and cached[0] == limit and cached[1] > time.time():
         return cached[2]
+    if hasattr(state, "pacer"):
+        state.pacer.candle_rest += 1
     data = await fetch_json(
         f"{CONFIG['bybit_base_url']}/v5/market/kline",
         {"category": "linear", "symbol": symbol, "interval": interval, "limit": limit},
@@ -696,7 +749,7 @@ def publish_frame(symbol, info, bars, now=None):
 
 
 async def refresh_symbol(symbol):
-    periods = sorted(set(CONFIG["mtf_timeframes"]) | {"1", "5", "15", "60", "240"})
+    periods = sorted(set(CONFIG["mtf_timeframes"]) | set(CANDLE_INTERVALS))
     limit = max(
         102,
         CONFIG["breakout_lookback"] + 2,
@@ -1054,6 +1107,8 @@ async def apply_symbols(changes, automatic=False):
                 await state.bybit_ws.send(
                     json.dumps({"op": "unsubscribe", "args": rem})
                 )
+            await candle_topics(state.bybit_ws, "unsubscribe", old - new)
+            await candle_topics(state.bybit_ws, "subscribe", new - old)
         except Exception as e:
             logger.error(f"WS resubscribe: {e}")
 
@@ -1668,6 +1723,7 @@ async def bybit_ws_handler():
                         }
                     )
                 )
+                await candle_topics(ws, "subscribe", CONFIG["symbols"])
                 logger.info(f"WS запрос подписки: {', '.join(CONFIG['symbols'])}")
                 async for message in ws:
                     try:
@@ -1697,7 +1753,11 @@ async def process_bybit_message(message):
         message.get("data", {}),
         message.get("type", "delta"),
     )
-    if "orderbook" in topic:
+    if topic.startswith("kline."):
+        if isinstance(data, list):
+            for candle in data:
+                confirmed_candle(topic, candle, time.time())
+    elif "orderbook" in topic:
         symbol = topic.split(".")[-1]
         if symbol not in state.orderbooks:
             return

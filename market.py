@@ -19,6 +19,8 @@ class RestPacer:
         self.lock = asyncio.Lock()
         self.next_request = self.blocked_until = 0.0
         self.requests = self.limits = 0
+        self.slow_until = 0.0
+        self.candle_rest = self.candle_ws = 0
 
     async def acquire(self):
         async with self.lock:
@@ -27,7 +29,8 @@ class RestPacer:
                 if delay <= 0:
                     break
                 await asyncio.sleep(delay)
-            self.next_request = time.monotonic() + 0.18
+            now = time.monotonic()
+            self.next_request = now + (0.5 if now < self.slow_until else 0.32)
             self.requests += 1
 
     def pause(self, headers, minimum):
@@ -41,11 +44,14 @@ class RestPacer:
             except (TypeError, ValueError):
                 pass
         self.blocked_until = max(self.blocked_until, time.monotonic() + delay + 0.1)
+        self.slow_until = self.blocked_until + 120
 
     def report(self):
         return dict(
             requests=self.requests,
             limits=self.limits,
+            candles_rest=self.candle_rest,
+            candles_ws=self.candle_ws,
             wait=round(max(0, self.blocked_until - time.monotonic()), 1),
         )
 

@@ -139,17 +139,57 @@ def run(symbols, start, end, contracts, label):
                 )
 
     def stream(s):
+        expected = start
         for row in portfolio.packed(ROOT / "market" / s):
             if start <= row[0] < end:
+                if row[0] != expected:
+                    raise ValueError(f"{s}: missing minute at {expected}")
+                expected += 60
                 yield row
+        if expected != end:
+            raise ValueError(f"{s}: incomplete history at {expected}")
+
+    def progress(count, ts):
+        if not count or count == 4320 or count % 14400 == 0:
+            print(
+                label,
+                "minutes",
+                count,
+                "of",
+                (end - start) // 60,
+                "symbols",
+                len(symbols),
+                flush=True,
+            )
+        atomic(
+            ROOT / (label + ".progress.json"),
+            json.dumps(
+                dict(
+                    ts=time.time(),
+                    minute=ts,
+                    processed=count,
+                    total=(end - start) // 60,
+                    symbols=symbols,
+                    revision=os.environ.get("BOT_REVISION"),
+                )
+            ).encode(),
+        )
 
     report = portfolio.replay(
-        server, {s: stream(s) for s in symbols}, "AUTO", contracts, funding
+        server,
+        {s: stream(s) for s in symbols},
+        "AUTO",
+        contracts,
+        funding,
+        progress=progress,
     )
     atomic(
         ROOT / (label + ".json"),
-        json.dumps(dict(report, start=start, end=end)).encode(),
+        json.dumps(
+            dict(report, start=start, end=end, revision=os.environ.get("BOT_REVISION"))
+        ).encode(),
     )
+    progress((end - start) // 60, end)
     print(label, report, flush=True)
 
 
@@ -201,17 +241,52 @@ def contract(s, start, end):
     rows = get("instruments-info", s)
     if not rows or int(rows[0]["launchTime"]) > start * 1000:
         raise ValueError("Missing or short contract history")
-    q = rows[0]["lotSizeFilter"]
     atomic(ROOT / "contracts" / f"{s}-{end}.json", json.dumps(rows[0]).encode())
+    return contract_info(rows[0])
+
+
+def contract_info(row):
+    q = row["lotSizeFilter"]
     return dict(
-        tick=float(rows[0]["priceFilter"]["tickSize"]),
+        tick=float(row["priceFilter"]["tickSize"]),
         min_qty=float(q["minOrderQty"]),
         qty_step=float(q["qtyStep"]),
         min_value=float(q.get("minNotionalValue", 5)),
     )
 
 
+def replay_cached():
+    """Retry the expanded series from its saved contract snapshots without REST."""
+    logging.disable(logging.INFO)
+    if (ROOT / "auto-liquid.json").exists():
+        return
+    end = int((ROOT / "anchor").read_text())
+    start = end - 365 * DAY
+    contracts = {}
+    for path in sorted((ROOT / "contracts").glob(f"*-{end}.json")):
+        row = json.loads(path.read_text())
+        s = row["symbol"]
+        if not (
+            s.isalnum()
+            and s.endswith("USDT")
+            and path.name == f"{s}-{end}.json"
+            and int(row["launchTime"]) <= start * 1000
+        ):
+            raise ValueError(f"Invalid cached contract {path.name}")
+        for t in range(start, end, 7 * DAY):
+            stop = min(end, t + 7 * DAY)
+            if not (ROOT / "aux" / s / f"{t}-{stop}.json.gz").is_file():
+                raise ValueError(f"{s}: incomplete auxiliary history at {t}")
+        contracts[s] = contract_info(row)
+    if not set(CORE) < contracts.keys():
+        raise ValueError("Missing core or expanded contracts")
+    run(list(contracts), start, end, contracts, "auto-liquid")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         os.environ.update(BOT_FEED="demo", BOT_DATA_DIR=work)
-        main()
+        if os.environ.get("HISTORY_CACHED_ONLY") == "1":
+            replay_cached()
+        else:
+            main()

@@ -37,7 +37,7 @@ def packed(folder):
             yield list(row)
 
 
-def replay(bot, series, strategy, contracts=None, funding=None):
+def replay(bot, series, strategy, contracts=None, funding=None, *, progress=None):
     from research import STRATEGIES
     from adaptive import estimate
     from collections import defaultdict, deque
@@ -52,6 +52,8 @@ def replay(bot, series, strategy, contracts=None, funding=None):
 
     cfg = bot.CONFIG
     cfg.update(symbols=list(series), strategy=strategy, pair_overrides={})
+    # The module-level tracker was constructed before the replay universe was known.
+    bot.wall_tracker = bot.WallTracker()
     bot.paper_engine = bot.PaperTradingEngine(cfg["virtual_balance"])
     bot.state = st = bot.BotState()
     st.db_conn, st.db_cursor = bot.init_db()
@@ -71,6 +73,18 @@ def replay(bot, series, strategy, contracts=None, funding=None):
     half = 0.0001
     for rows in synchronized(series):
         ts = next(iter(rows.values()))[0]
+        if progress and count % 1440 == 0:
+            progress(count, ts)
+        # A latched drawdown stop cannot resume inside historical AUTO.
+        # Still read and validate the entire synchronized input.
+        if (
+            auto
+            and st.guard.get("halted")
+            and not st.open_positions
+            and not st.pending_orders
+        ):
+            count += 1
+            continue
         bot.roll_day(ts)
         for s, (_, o, *_) in rows.items():
             st.last_update_time[s] = ts

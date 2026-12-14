@@ -250,6 +250,15 @@
   </div>
  </div>
  <div class="section">
+  <div class="section-title">PULLBACK · фильтры входа</div>
+  <div class="chips" id="pb-head"></div>
+  <p id="pb-status"></p><div id="pb-table" class="ops-table"></div>
+  <details><summary>Как сравниваются фильтры</summary>
+   <p>Только новые теневые входы с прежними правилами выхода. В момент входа оцениваем комиссии, спред и проскальзывание в долях исходного риска R. Фильтр направления требует согласия трендов 5 и 15 минут и потока агрессивных сделок за минуту. Непересекающиеся входы выделяем до получения результата.</p>
+   <p>В таблице учтены завершённые входы. Пропущенный результат показывает, что принесли отклонённые сделки. Стресс повышает измеренные расходы в 1,5 раза. Суммы R относятся к отдельным наблюдениям. Фильтры не меняют портфели и обучение.</p>
+  </details>
+ </div>
+ <div class="section">
   <div class="section-title">Исследование выходов · v15.1</div>
   <div class="chips" id="exit-head"></div><p id="exit-status"></p>
   <div class="ops-table" id="exit-variants"></div>
@@ -737,7 +746,22 @@ function compareLines(report){
  add('text',{x:690,y:142,fill:'#b7c1d0','font-size':12},'Сейчас');
  $('learn-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+roles[k]+'   ';el.style.marginRight='12px';return el}));
 }
+function renderPullback(x){
+ const note=$('pb-status');
+ chips('pb-head',[]);
+ $('pb-table').replaceChildren();
+ if(!x){note.textContent='Данные фильтров временно недоступны';return}
+ const base=x.outcomes.base;
+ const labels={base:'Без фильтров',cost:'Расходы ≤ '+x.max_cost_r+' R',quality:'Тренд и поток',both:'Оба фильтра'};
+ const f=v=>v==null?'—':Number(v).toFixed(3);
+ chips('pb-head',['Теневой режим','Старт '+new Date(x.start*1000).toLocaleString('ru-RU'),'Открыто '+x.pending,'Закрыто '+base.accepted,'Исключено '+x.excluded]);
+ note.textContent=base.accepted?'Каждый фильтр проверяется на тех же входах. Столбцы Long и Short показывают число принятых сделок.':'Ожидаем закрытия новых теневых сделок PULLBACK.';
+ cells('pb-table',['Фильтр','Принято','Long','Short','Пропущено','В плюсе','Итог, R','Среднее, R','Расходы ×1,5, R','Пропущенный итог, R','Без пересечений','Их итог, R'],Object.entries(x.outcomes).map(([k,v])=>[
+  labels[k],v.accepted,v.long,v.short,base.accepted-v.accepted,v.accepted?(100*v.wins/v.accepted).toFixed(1)+'%':'—',v.accepted?f(v.r):'—',v.accepted?f(v.r/v.accepted):'—',v.accepted?f(v.stress):'—',base.accepted>v.accepted?f(base.r-v.r):'—',v.independent,v.independent?f(v.independent_r):'—'
+ ]));
+}
 function renderExitStudy(x){
+ renderPullback(x?.pullback);
  const status=$('exit-status');
  if(!x||x.error){status.textContent=x?.error||'Исследование недоступно';return}
  const names={base:'Действующие выходы',buffer:'Запас на исполнение',steps:'Частичная фиксация',early:'Ранний трейлинг',wide:'Широкий трейлинг',advisor:'Выбор адаптера',vip0:'VIP 0 · пересчёт комиссий'};
@@ -856,6 +880,7 @@ async function loadOps(name){
   const sources={write:'Запись рыночных данных',scan:'Отбор пар',poll:'Опрос Bybit'};
   $('universe-line').textContent=(u.auto?(u.snapshot.verified?'Топ-20 подтверждён':'Идёт проверка состава рынка'):'Фиксированный список')+' · пар '+u.symbols.length+' · ошибок источников '+errors.length+' · пропущено рыночных записей '+u.dropped;
   if(q.rest_budget)$('universe-line').textContent+=' · REST с запуска: '+q.rest_budget.requests+' запросов, ограничений '+q.rest_budget.limits+(q.rest_budget.wait?' · пауза '+q.rest_budget.wait+' с':'');
+  if(q.rest_budget?.candles_ws!=null)$('universe-line').textContent+=' · Закрытых свечей по WS '+q.rest_budget.candles_ws+' · Загрузок свечей по REST '+q.rest_budget.candles_rest;
   $('source-errors').textContent=errors.map(([name,err])=>(sources[name]||name)+' — '+(err||'нет описания')).join('\n');
   cells('matrix',['Пара','Режим','ADX','Поток','OI, %','Сигнал','Выборка','Ожидание R','Допуск'],u.symbols.map(s=>{
    const row=a[s]||{},x=row.features||{},c=row.candidates?.[0]||{};
