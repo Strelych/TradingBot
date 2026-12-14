@@ -1,3 +1,4 @@
+import asyncio
 import time
 import json
 
@@ -41,6 +42,69 @@ def trigger(st, now):
         st.frames[S].update(ts=t, minute=100 + i)
         st.last_update_time[S] = t
         bot.tick(t)
+
+
+def test_main_can_pass_30_without_restarting_comparison(account):
+    now = time.time() - 15
+    a = setup(account, now)
+    original = (a.version, a.start, a.signature)
+    account.daily_trades = 30
+    for book in a.books.values():
+        book.daily_trades = 30
+    try:
+        trigger(account, now)
+        assert not account.open_positions
+        assert "лимит сделок" in account.last_book[S]["status"]
+        asyncio.run(bot.config_api.set_config({"main_daily_trade_limit": 0}))
+        assert bot.daily_trade_limit(account) == 0
+        assert all(bot.daily_trade_limit(b) == 30 for b in a.books.values())
+        assert all(bot.daily_trade_limit(b) == 30 for b in a.shadows.values())
+        assert any(e[8] == "main_daily_trade_limit" for e in a.events)
+        account.last_update_time[S] = now + 13
+        bot.tick(now + 13)
+        assert (a.version, a.start, a.signature) == original
+        assert account.open_positions[S]["meta"]["daily_trade_limit"] == 0
+        assert not any(b.open_positions for b in a.books.values())
+        account.last_update_time[S] = now + 14
+        account.orderbooks[S] = dict(asks={95.01: 12}, bids={95: 12})
+        bot.tick(now + 14)
+        assert account.daily_trades == 31 and not account.loop_errors
+        assert (
+            json.loads(bot.config_api._state["path"].read_text(encoding="utf-8"))[
+                "main_daily_trade_limit"
+            ]
+            == 0
+        )
+        asyncio.run(bot.config_api.set_config({"main_daily_trade_limit": -1}))
+        assert bot.daily_trade_limit(account) == 30
+    finally:
+        a.close()
+
+
+def test_daily_override_preserves_protections_and_signature(account):
+    now = time.time() - 15
+    a = setup(account, now)
+    try:
+        old = {k: v for k, v in bot.CONFIG.items() if k != "main_daily_trade_limit"}
+        account.daily_trades = 40
+        account.daily_commission = bot.CONFIG["max_daily_commission"]
+        asyncio.run(bot.config_api.set_config({"main_daily_trade_limit": 0}))
+        trigger(account, now)
+        assert (
+            not account.open_positions
+            and "лимит комиссий" in account.last_book[S]["status"]
+        )
+        assert validation.signature(old, True) == validation.signature(bot.CONFIG, True)
+        assert validation.signature(dict(old, max_daily_trades=0), True) != a.signature
+        account.daily_commission = 0
+        for key in ("daily", "halted"):
+            account.guard[key] = True
+            assert "стоп" in bot.block_reason(
+                S, now + 12, 0.0002, account.frames[S], "TREND"
+            )
+            account.guard[key] = False
+    finally:
+        a.close()
 
 
 def test_live_books_and_recovery(account):

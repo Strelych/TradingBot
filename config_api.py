@@ -178,13 +178,21 @@ CONFIG_META: Dict[str, Dict[str, Any]] = {
         "type": "str",
         "desc": "BOTH / Buy / Sell — разрешённая сторона.",
     },
+    "main_daily_trade_limit": {
+        "group": "Риск и сайзинг",
+        "type": "int",
+        "min": -1,
+        "max": 500,
+        "step": 1,
+        "desc": "Основной виртуальный счёт Bybit. 0 отключает лимит числа сделок, −1 наследует общий лимит. Сутки по UTC. Условия сравнения сохраняются.",
+    },
     "max_daily_trades": {
         "group": "Риск и сайзинг",
         "type": "int",
         "min": 0,
         "max": 500,
         "step": 5,
-        "desc": "0=без лимита сделок в день.",
+        "desc": "Общий лимит сделок в день, включая экспериментальные счета. 0 отключает лимит. Изменение начинает новую серию сравнения.",
     },
     "max_daily_commission": {
         "group": "Риск и сайзинг",
@@ -683,6 +691,7 @@ def check_config(cfg):
 
 def commit_config(changes):
     cfg = _state["config"]
+    previous = {k: cfg.get(k) for k, v in changes.items() if cfg.get(k) != v}
     candidate = {**cfg, **changes}
     check_config(candidate)
     path = _state["path"]
@@ -695,7 +704,7 @@ def commit_config(changes):
     tmp.replace(path)
     cfg.update(changes)
     if _state["on_change"]:
-        _state["on_change"]()
+        _state["on_change"](previous)
 
 
 @router.get("/api/config")

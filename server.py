@@ -36,7 +36,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.2.1-paper"
+VERSION = "v15.2.2-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -59,6 +59,7 @@ CONFIG = {
     "max_open_positions": 4,
     "max_pending_orders": 12,
     "max_daily_trades": 30,
+    "main_daily_trade_limit": -1,
     "max_daily_commission": 10.0,
     "daily_loss_halt_pct": 0.03,
     "sl_budget_ratio": 0.64,
@@ -1116,7 +1117,31 @@ async def apply_symbols(changes, automatic=False):
 config_api.symbols_hook = apply_symbols
 
 
-def settings_changed():
+def daily_trade_limit(account):
+    """Only the main forward paper account can override the shared ceiling."""
+    override = CONFIG["main_daily_trade_limit"]
+    if account is main_account() and hasattr(account, "league") and override >= 0:
+        return override
+    return CONFIG["max_daily_trades"]
+
+
+def settings_changed(previous=None):
+    if previous is not None and "main_daily_trade_limit" in previous:
+        if hasattr(state, "league"):
+            state.league.event(
+                "main",
+                "policy",
+                reason="main_daily_trade_limit",
+                body=dict(
+                    previous=previous["main_daily_trade_limit"],
+                    override=CONFIG["main_daily_trade_limit"],
+                    effective=daily_trade_limit(state),
+                    daily_trades=state.daily_trades,
+                ),
+            )
+        if len(previous) == 1:
+            # The next tick checks pending orders against the new ceiling.
+            return
     if hasattr(state, "lab"):
         signature = validation.signature(CONFIG, not state.auto_pairs)
         if state.lab.signature != signature:
@@ -1912,10 +1937,8 @@ def block_reason(symbol, now, spread, frame, active, fee=0, account=None):
         return "запрещённый час UTC"
     if len(state.open_positions) >= CONFIG["max_open_positions"]:
         return "лимит позиций"
-    if (
-        CONFIG["max_daily_trades"]
-        and state.daily_trades + len(state.open_positions) >= CONFIG["max_daily_trades"]
-    ):
+    max_trades = daily_trade_limit(state)
+    if max_trades and state.daily_trades + len(state.open_positions) >= max_trades:
         return "лимит сделок"
     if (
         CONFIG["max_daily_commission"]
@@ -2200,6 +2223,8 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask, account
         entry_friction=abs(entry - (bid + ask) / 2) if sig.market else 0,
     )
     if hasattr(state, "league"):
+        if state is main_account():
+            po.meta["daily_trade_limit"] = daily_trade_limit(state)
         state.league.link(state, po, pick, now)
     if pick.get("model") and not hasattr(state, "book_id"):
         with state.db_conn:
@@ -2712,7 +2737,12 @@ async def analysis_loop():
                 is_trading=state.is_trading,
                 open_positions=quote_positions(now),
                 pending_orders=[po.to_dict() for po in state.pending_orders],
-                stats=dict(state.stats, breakeven=state.breakeven_trades),
+                stats=dict(
+                    state.stats,
+                    breakeven=state.breakeven_trades,
+                    daily_trades=state.daily_trades,
+                    daily_trade_limit=daily_trade_limit(state),
+                ),
                 health=market_health(now),
             )
         )
@@ -2772,7 +2802,9 @@ async def get_status():
     stats_copy["sl_budget"] = {"tp": tp_count, "sl": sl_count, "budget": sl_budget}
 
     stats_copy.update(
-        daily_trades=state.daily_trades, daily_commission=state.daily_commission
+        daily_trades=state.daily_trades,
+        daily_commission=state.daily_commission,
+        daily_trade_limit=daily_trade_limit(state),
     )
     return {
         "is_trading": state.is_trading,

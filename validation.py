@@ -16,7 +16,11 @@ N_TESTS = 2 * len(STRATEGIES)
 
 
 def signature(cfg, manual=False):
-    values = {k: v for k, v in cfg.items() if k not in ("symbols", "autostart", "paper_exploration")}
+    # Keep max_daily_trades signed. The main account override never applies to
+    # the control, candidate, research accounts or training shadows.
+    values = {k: v for k, v in cfg.items() if k not in (
+        "symbols", "autostart", "paper_exploration", "main_daily_trade_limit"
+    )}
     values["execution"] = "paper15.0-1"
     values["universe"] = sorted(cfg["symbols"]) if manual else "top20"
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]

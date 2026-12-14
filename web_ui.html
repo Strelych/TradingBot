@@ -182,7 +182,7 @@
 </div>
 <div class="stats-grid">
  <div class="stat-card"><div class="stat-label">💰 Свободно</div><div class="stat-value" id="stat-balance">$500</div></div>
- <div class="stat-card"><div class="stat-label">🔁 Сделок</div><div class="stat-value" id="stat-trades">0</div></div>
+ <div class="stat-card"><div class="stat-label">🔁 Сделок</div><div class="stat-value" id="stat-trades">0</div><div class="stat-sub" id="stat-trades-day"></div></div>
  <div class="stat-card"><div class="stat-label">🎯 Winrate</div><div class="stat-value" id="stat-wr">—</div><div class="stat-sub" id="stat-be"></div></div>
  <div class="stat-card"><div class="stat-label">📊 Закрытые · Net PnL</div><div class="stat-value" id="stat-pnl">$0</div><div class="stat-sub" id="stat-pnl-pct"></div></div>
  <div class="stat-card"><div class="stat-label">📅 Дневной PnL</div><div class="stat-value" id="stat-daily-pnl">$0</div><div class="stat-sub" id="stat-daily-pct"></div></div>
@@ -420,6 +420,7 @@ function handle(data){
    else{el.className='status-badge status-engine-bad';el.textContent='🫀 ЗАВИС '+h.last_tick_age+'с'}}
   if(data.stats){const s=data.stats;const b=$('stat-balance');b.textContent='$'+(s.virtual_balance||0).toFixed(2);b.className='stat-value '+cls((s.virtual_balance||0)-(s.initial_balance||0));
    $('stat-trades').textContent=s.total_trades||0;const tot=(s.winning_trades||0)+(s.losing_trades||0);
+   if(s.daily_trade_limit!=null)$('stat-trades-day').textContent='За сутки UTC '+s.daily_trades+(s.daily_trade_limit===0?' · без лимита':' / '+s.daily_trade_limit);
    $('stat-wr').textContent=tot?((s.winning_trades||0)/tot*100).toFixed(1)+'%':'—';
    const be=$('stat-be');if(be)be.textContent='Прибыль до расходов, убыток или ноль после: '+(s.breakeven||0)+(s.total_trades?' ('+(((s.breakeven||0)/s.total_trades)*100).toFixed(0)+'%)':'');
    const p=$('stat-pnl');p.textContent=money(s.total_pnl||0);p.className='stat-value '+cls(s.total_pnl||0);
@@ -835,7 +836,7 @@ async function loadSelf(){
   cells('learn-results',['Стратегия','Сторона','Режим','N','В плюсе','Сумма, R','Среднее, R'],p.map(x=>[x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net),fmt(x.expected)]));
   $('learn-exclude').textContent='Исключено '+Object.values(l.excluded).reduce((a,b)=>a+b,0)+' · '+Object.entries(l.excluded).map(([k,v])=>k+' — '+v).join(', ');
   cells('learn-models',['Проверка модели','Отобрано','Дней','Результат, R','Просадка, R'],[['Правила',m.baseline],['Действующая',m.incumbent],['Новая',m.candidate]].map(([k,v])=>[k,v?.kept,v?.days,fmt(v?.net),fmt(v?.dd)]));
-  cells('learn-policy',['Время','Версия','Событие'],l.history.map(x=>[when(x.ts),x.version,x.reason]));
+  cells('learn-policy',['Время','Версия','Событие'],l.history.map(x=>[when(x.ts),x.version,x.reason==='main_daily_trade_limit'?'Основной счёт · сделок за сутки UTC — '+(x.body.effective||'без лимита'):x.reason]));
   cells('learn-log',['Время','Источник','Пара','Стратегия','Сторона','Событие','Причина'],d.slice(0,40).map(x=>[when(x.ts),roles[x.book]||x.book,x.symbol,x.strategy,side(x.side),x.kind,x.reason]));
  }catch(e){$('learn-state').textContent='Ошибка обновления · '+e.message}finally{selfBusy=false}
 }

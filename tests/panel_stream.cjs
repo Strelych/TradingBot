@@ -18,6 +18,7 @@ w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderG
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
     type: 'ticker_update', is_trading: true,
+    stats: {daily_trades:31,daily_trade_limit:0,total_trades:38,initial_balance:500,total_pnl:0,daily_pnl:0},
     data: {
       ZETAUSDT: {breakout: {active: !!side, side, range_pct: 0.04, vol_ratio: 7}},
       XRPUSDT: {price: 100 + i},
@@ -59,6 +60,7 @@ try {
   assert.equal(aggRows([{pnl:.00001},{pnl:-.00001}]).wr,50);
   assert.equal(money(-.00001),'-＜$0.0001');
   tick(0, 'Sell');
+  assert.match(find('#stat-trades-day').textContent,/31 · без лимита/);
   const badge = find('.m-bo');
   assert(badge.classList.contains('down'));
   tick(1, 'Buy');
