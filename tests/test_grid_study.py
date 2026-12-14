@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from copy import deepcopy
@@ -50,6 +51,22 @@ def step(g, seconds, imb=0.1, mid=100, size=5):
     )
     g.tick(now)
     return g.report()["variants"]
+
+
+def test_grid_can_continue_past_daily_trade_limit(study):
+    g = study
+    for b in g.books.values():
+        b.daily_trades = 30
+    assert all(not row["placed"] for row in step(g, 0).values())
+    asyncio.run(bot.config_api.set_config({"research_daily_trade_limit": 0}))
+    rows = step(g, 5)
+    assert [rows[k]["pending"] for k in grid.VARIANTS] == [1, 1, 1, 4]
+    assert all(row["daily_trade_limit"] == 0 for row in rows.values())
+    step(g, 10, mid=99.5)
+    rows = step(g, 15, mid=100.3)
+    assert all(row["daily_trades"] >= 31 for row in rows.values())
+    assert bot.daily_trade_limit(g.source.books["control"]) == 30
+    assert bot.daily_trade_limit(g.source.books["candidate"]) == 30
 
 
 def test_sticky_and_frozen(study):

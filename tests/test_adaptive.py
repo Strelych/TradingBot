@@ -81,14 +81,63 @@ def test_main_can_pass_30_without_restarting_comparison(account):
         a.close()
 
 
+def test_research_can_pass_30_without_changing_paired_accounts(account):
+    now = time.time() - 15
+    a = setup(account, now)
+    original = (a.version, a.start, a.signature)
+    research_book = a.books["research"]
+    for book in [account, *a.books.values()]:
+        book.daily_trades = 30
+    try:
+        trigger(account, now)
+        assert not research_book.open_positions
+        asyncio.run(bot.config_api.set_config({"research_daily_trade_limit": 0}))
+        assert any(e[8] == "research_daily_trade_limit" for e in a.events)
+        assert bot.daily_trade_limit(account) == 30
+        assert all(bot.daily_trade_limit(b) == 30 for b in a.shadows.values())
+        research_book.daily_commission = bot.CONFIG["max_daily_commission"]
+        assert "лимит комиссий" in bot.block_reason(
+            S, now + 12, 0.0002, account.frames[S], "TREND", account=research_book
+        )
+        research_book.daily_commission = 0
+        for role in ("control", "candidate"):
+            # Supply an eligible pick so the entry gate reaches the daily cap.
+            a.books[role].picks[S] = dict(strategy="TREND", side="Buy", lane="validated")
+            assert "лимит сделок" in bot.block_reason(
+                S, now + 12, 0.0002, account.frames[S], "TREND", account=a.books[role]
+            )
+        account.last_update_time[S] = now + 13
+        bot.tick(now + 13)
+        assert research_book.open_positions[S]["meta"]["daily_trade_limit"] == 0
+        account.last_update_time[S] = now + 14
+        account.orderbooks[S] = dict(asks={95.01: 12}, bids={95: 12})
+        bot.tick(now + 14)
+        assert (a.version, a.start, a.signature) == original
+        assert not account.loop_errors and not account.open_positions
+        report = a.report()
+        assert report["research"]["daily_trades"] == 31
+        for role in ("control", "candidate"):
+            assert report[role]["daily_trade_limit"] == report[role]["daily_trades"] == 30
+            assert not (a.books[role].open_positions or a.books[role].pending_orders)
+        asyncio.run(bot.config_api.set_config({"research_daily_trade_limit": -1}))
+        assert bot.daily_trade_limit(research_book) == 30
+    finally:
+        a.close()
+
+
 def test_daily_override_preserves_protections_and_signature(account):
     now = time.time() - 15
     a = setup(account, now)
     try:
-        old = {k: v for k, v in bot.CONFIG.items() if k != "main_daily_trade_limit"}
+        old = {
+            k: v for k, v in bot.CONFIG.items()
+            if k not in ("main_daily_trade_limit", "research_daily_trade_limit")
+        }
         account.daily_trades = 40
         account.daily_commission = bot.CONFIG["max_daily_commission"]
-        asyncio.run(bot.config_api.set_config({"main_daily_trade_limit": 0}))
+        asyncio.run(bot.config_api.set_config(
+            {"main_daily_trade_limit": 0, "research_daily_trade_limit": 0}
+        ))
         trigger(account, now)
         assert (
             not account.open_positions

@@ -42,12 +42,15 @@ try {
   w.testView.renderPullback(null);
   assert.equal(find('#pb-table').textContent,'');
   const gridRow={placed:2,pending:0,cancelled:1,filled:1,partial:0,fill_rate:.5,avg_wait:12.43,
-    equity:500.01,positions:0,trades:1,net:.01,avg_r:.04,dd:.002,stress:-.001,
+    equity:500.01,positions:0,trades:31,daily_trades:31,daily_trade_limit:0,net:.01,avg_r:.04,dd:.002,stress:-.001,
     move30:[-.002,1],move60:[0,0],missed:0,reasons:{'смена стороны':1},blocked:{}};
   w.testView.renderGrid({variants:{base:gridRow,A:gridRow,B:gridRow,C:gridRow},recent:[],hold:120,threshold:.15});
   assert.equal(find('#grid-content').hidden,false);
   assert.match(find('#grid-orders').textContent,/50.000%/);
   assert.match(find('#grid-pnl').textContent,/-0.0010/);
+  assert.match(find('#grid-pnl').textContent,/31 · без лимита/);
+  assert.equal(w.dailyTrades({daily_trades:29,daily_trade_limit:30}),'29 / 30');
+  assert.match(w.policyText({reason:'research_daily_trade_limit',body:{effective:0}}),/GRID.*без лимита/);
   assert.match(find('#grid-reasons').textContent,/-0.200%/);
   w.testView.renderGrid(null);
   assert.equal(find('#grid-content').hidden,true);

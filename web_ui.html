@@ -420,7 +420,7 @@ function handle(data){
    else{el.className='status-badge status-engine-bad';el.textContent='🫀 ЗАВИС '+h.last_tick_age+'с'}}
   if(data.stats){const s=data.stats;const b=$('stat-balance');b.textContent='$'+(s.virtual_balance||0).toFixed(2);b.className='stat-value '+cls((s.virtual_balance||0)-(s.initial_balance||0));
    $('stat-trades').textContent=s.total_trades||0;const tot=(s.winning_trades||0)+(s.losing_trades||0);
-   if(s.daily_trade_limit!=null)$('stat-trades-day').textContent='За сутки UTC '+s.daily_trades+(s.daily_trade_limit===0?' · без лимита':' / '+s.daily_trade_limit);
+   if(s.daily_trade_limit!=null)$('stat-trades-day').textContent='За сутки UTC '+dailyTrades(s);
    $('stat-wr').textContent=tot?((s.winning_trades||0)/tot*100).toFixed(1)+'%':'—';
    const be=$('stat-be');if(be)be.textContent='Прибыль до расходов, убыток или ноль после: '+(s.breakeven||0)+(s.total_trades?' ('+(((s.breakeven||0)/s.total_trades)*100).toFixed(0)+'%)':'');
    const p=$('stat-pnl');p.textContent=money(s.total_pnl||0);p.className='stat-value '+cls(s.total_pnl||0);
@@ -786,6 +786,13 @@ function renderExitStudy(x){
  cells('exit-advice',['Пара','Основной выбор','Теневой выбор','Сторона','Правило','N','Нижняя граница улучшения, R'],Object.entries(x.ranked).map(([s,r])=>[s,r.baseline,r.strategy,r.side==='Buy'?'Long':'Short',names[r.rule],r.n,r.edge?f(r.edge):'—']));
 }
 
+function dailyTrades(v){
+ return v.daily_trade_limit==null?'—':v.daily_trades+(v.daily_trade_limit===0?' · без лимита':' / '+v.daily_trade_limit);
+}
+function policyText(x){
+ const label=x.reason==='main_daily_trade_limit'?'Основной счёт':x.reason==='research_daily_trade_limit'?'Исследовательский и GRID':null;
+ return label?label+' · сделок за сутки UTC — '+(x.body.effective||'без лимита'):x.reason;
+}
 function renderGrid(x){
  const status=$('grid-status');
  $('grid-content').hidden=true;
@@ -801,7 +808,7 @@ function renderGrid(x){
  chips('grid-head',['v15.2 · Только исследование','4 счёта по 500 USDT','Старт '+when(x.start),'Обновлено '+when(x.last),'Разрывов потока '+x.gaps]);
  status.textContent='У всех вариантов общий поток сигналов GRID. База меняет сторону сразу. A, B и C удерживают цену при слабом развороте до '+x.hold+' с. Для досрочной смены стороны нужны три подтверждения среднего дисбаланса от '+Math.round(x.threshold*100)+'%. B и C используют шаг 0,2–0,4% и цель с запасом на расходы. Ограничения риска действуют сразу. Результаты отделены от 30-дневного сравнения и обучения.';
  cells('grid-orders',['Вариант','Заявок','Ожидают','Отменено','Исполнено','Из них частично','Доля исполнений','Среднее ожидание'],rows.map(([k,v])=>[labels[k],v.placed,v.pending,v.cancelled,v.filled,v.partial,pct(v.fill_rate),v.avg_wait==null?'—':v.avg_wait.toFixed(1)+' с']));
- cells('grid-pnl',['Вариант','Капитал, USDT','Открыто','Закрыто','Чистый PnL, USDT','Среднее, R','Макс. просадка','PnL ×1,5, USDT'],rows.map(([k,v])=>[labels[k]+(v.halted?' · стоп':''),v.stale?'нет котировки':f(v.equity),v.positions,v.trades,v.trades?f(v.net):'—',f(v.avg_r),pct(v.dd),v.trades?f(v.stress):'—']));
+ cells('grid-pnl',['Вариант','Капитал, USDT','Открыто','Закрыто','За сутки UTC','Чистый PnL, USDT','Среднее, R','Макс. просадка','PnL ×1,5, USDT'],rows.map(([k,v])=>[labels[k]+(v.halted?' · стоп':''),v.stale?'нет котировки':f(v.equity),v.positions,v.trades,dailyTrades(v),v.trades?f(v.net):'—',f(v.avg_r),pct(v.dd),v.trades?f(v.stress):'—']));
  cells('grid-reasons',['Вариант','Через 30 с','Через 60 с','Нет замера','Отмены','Отказы до размещения'],rows.map(([k,v])=>[labels[k],move(v.move30),move(v.move60),v.missed,why(v.reasons),why(v.blocked)]));
  const kinds={placed:'Заявка',cancel:'Отмена',fill:'Вход',closed:'Выход'};
  cells('grid-events',['Последние события','Вариант','Пара','Сторона','Уровень','Событие','Цена','Причина'],x.recent.filter(e=>kinds[e.kind]).reverse().map(e=>[when(e.ts),e.variant==='base'?'База':e.variant,e.symbol,e.side==='Buy'?'Long':'Short',e.level,kinds[e.kind],e.price,e.reason]));
@@ -826,7 +833,7 @@ async function loadSelf(){
   cells('learn-executions',['Портфель','Стратегия','Сторона','Режим','N','В плюсе','PnL, USDT'],ex.map(x=>[roles[x.book],x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net)]));
   chips('learn-head',[e.promoted?'Кандидат принят':e.rejected?'Откат':'Идёт сравнение',e.days.length+' / 30 дней',e.candidate.independent+' / 100 независимых сделок',e.candidate.active+' / 20 активных дней','Готовность '+pct(e.ready),'Обучение '+(n.training||0)+' / 500','Проверка '+(n.validation||0)+' / 100']);
   $('learn-state').textContent=[l.error,'Старт '+when(e.start),m.status,'Следующая проверка '+when(l.next),'Основная модель '+(l.active||'правила'),'Кандидат '+(l.challenger||'статистика')].filter(Boolean).join(' · ');
-  cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v,fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,fmt(e[k].pf),fmt(e[k].stress)]));
+  cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','За сутки UTC','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v,fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,dailyTrades(e[k]),fmt(e[k].pf),fmt(e[k].stress)]));
   compareLines(e);
   const gates={days:'срок',trades:'сделки',active:'активные дни',net:'прибыль',edge:'преимущество',factor:'PF',drawdown:'просадка',stress:'расходы',ready:'данные',confidence:'доверительная граница'};
   const missing=Object.keys(gates).filter(k=>!e.check.checks?.[k]).map(k=>gates[k]);
@@ -836,7 +843,7 @@ async function loadSelf(){
   cells('learn-results',['Стратегия','Сторона','Режим','N','В плюсе','Сумма, R','Среднее, R'],p.map(x=>[x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net),fmt(x.expected)]));
   $('learn-exclude').textContent='Исключено '+Object.values(l.excluded).reduce((a,b)=>a+b,0)+' · '+Object.entries(l.excluded).map(([k,v])=>k+' — '+v).join(', ');
   cells('learn-models',['Проверка модели','Отобрано','Дней','Результат, R','Просадка, R'],[['Правила',m.baseline],['Действующая',m.incumbent],['Новая',m.candidate]].map(([k,v])=>[k,v?.kept,v?.days,fmt(v?.net),fmt(v?.dd)]));
-  cells('learn-policy',['Время','Версия','Событие'],l.history.map(x=>[when(x.ts),x.version,x.reason==='main_daily_trade_limit'?'Основной счёт · сделок за сутки UTC — '+(x.body.effective||'без лимита'):x.reason]));
+  cells('learn-policy',['Время','Версия','Событие'],l.history.map(x=>[when(x.ts),x.version,policyText(x)]));
   cells('learn-log',['Время','Источник','Пара','Стратегия','Сторона','Событие','Причина'],d.slice(0,40).map(x=>[when(x.ts),roles[x.book]||x.book,x.symbol,x.strategy,side(x.side),x.kind,x.reason]));
  }catch(e){$('learn-state').textContent='Ошибка обновления · '+e.message}finally{selfBusy=false}
 }

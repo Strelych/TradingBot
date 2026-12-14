@@ -16,10 +16,11 @@ N_TESTS = 2 * len(STRATEGIES)
 
 
 def signature(cfg, manual=False):
-    # Keep max_daily_trades signed. The main account override never applies to
-    # the control, candidate, research accounts or training shadows.
+    # Keep max_daily_trades signed. Neither override applies to the paired
+    # accounts or the shadows that supply training samples.
     values = {k: v for k, v in cfg.items() if k not in (
-        "symbols", "autostart", "paper_exploration", "main_daily_trade_limit"
+        "symbols", "autostart", "paper_exploration", "main_daily_trade_limit",
+        "research_daily_trade_limit",
     )}
     values["execution"] = "paper15.0-1"
     values["universe"] = sorted(cfg["symbols"]) if manual else "top20"

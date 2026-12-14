@@ -134,7 +134,7 @@ class Study:
             ),
         )
         self.books = {
-            k: adaptive.Account(self, k, state.get("books", {}).get(k))
+            k: adaptive.Account(self, k, state.get("books", {}).get(k), grid=True)
             for k in VARIANTS
         }
         self.events = []
@@ -171,6 +171,7 @@ class Study:
             price=po.price,
             qty=po.qty,
             order=po.order_id,
+            daily_trade_limit=po.meta["daily_trade_limit"],
             sl=po.sl,
             tp=po.tp,
             risk=po.meta["risk"],

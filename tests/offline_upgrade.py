@@ -40,6 +40,12 @@ with (
     if frozen:
         baseline = totals(db)
 shutil.copyfile(source / "config_override.json", root / "config_override.json")
+uncap_research = os.getenv("TEST_RESEARCH_UNCAPPED") == "1"
+if uncap_research:
+    config = root / "config_override.json"
+    saved = json.loads(config.read_text())
+    saved["research_daily_trade_limit"] = 0
+    config.write_text(json.dumps(saved))
 (root / "research").mkdir()
 for filename in ("exit_study.db", "grid_study.db"):
     path = source / "research" / filename
@@ -102,6 +108,11 @@ for i in range(2):
             assert restored["books"][name]["balance"] == book["balance"]
     st.study = exit_study.Observer(st.league)
     st.grid = grid_study.Observer(st.league)
+    if uncap_research:
+        assert bot.daily_trade_limit(st.league.books["research"]) == 0
+        assert all(bot.daily_trade_limit(b) == 0 for b in st.grid.study.books.values())
+        for role in ("control", "candidate"):
+            assert bot.daily_trade_limit(st.league.books[role]) == saved["max_daily_trades"]
     if not i:
         grid_before = st.grid.report()
         exit_before = st.study.report()

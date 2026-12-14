@@ -36,7 +36,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.2.2-paper"
+VERSION = "v15.2.3-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -60,6 +60,7 @@ CONFIG = {
     "max_pending_orders": 12,
     "max_daily_trades": 30,
     "main_daily_trade_limit": -1,
+    "research_daily_trade_limit": -1,
     "max_daily_commission": 10.0,
     "daily_loss_halt_pct": 0.03,
     "sl_budget_ratio": 0.64,
@@ -1118,28 +1119,35 @@ config_api.symbols_hook = apply_symbols
 
 
 def daily_trade_limit(account):
-    """Only the main forward paper account can override the shared ceiling."""
-    override = CONFIG["main_daily_trade_limit"]
-    if account is main_account() and hasattr(account, "league") and override >= 0:
-        return override
-    return CONFIG["max_daily_trades"]
+    """Control, candidate and training shadows always use the signed ceiling."""
+    override = -1
+    if account is main_account() and hasattr(account, "league"):
+        override = CONFIG["main_daily_trade_limit"]
+    elif getattr(account, "research_only", False):
+        override = CONFIG["research_daily_trade_limit"]
+    return override if override >= 0 else CONFIG["max_daily_trades"]
 
 
 def settings_changed(previous=None):
-    if previous is not None and "main_daily_trade_limit" in previous:
-        if hasattr(state, "league"):
+    overrides = {"main_daily_trade_limit": "main", "research_daily_trade_limit": "research"}
+    if previous:
+        for key in previous.keys() & overrides.keys():
+            if not hasattr(state, "league"):
+                continue
+            role = overrides[key]
+            account = state if role == "main" else state.league.books[role]
             state.league.event(
-                "main",
+                role,
                 "policy",
-                reason="main_daily_trade_limit",
+                reason=key,
                 body=dict(
-                    previous=previous["main_daily_trade_limit"],
-                    override=CONFIG["main_daily_trade_limit"],
-                    effective=daily_trade_limit(state),
-                    daily_trades=state.daily_trades,
+                    previous=previous[key],
+                    override=CONFIG[key],
+                    effective=daily_trade_limit(account),
+                    daily_trades=account.daily_trades,
                 ),
             )
-        if len(previous) == 1:
+        if previous.keys() <= overrides.keys():
             # The next tick checks pending orders against the new ceiling.
             return
     if hasattr(state, "lab"):
@@ -2223,7 +2231,7 @@ def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask, account
         entry_friction=abs(entry - (bid + ask) / 2) if sig.market else 0,
     )
     if hasattr(state, "league"):
-        if state is main_account():
+        if state is main_account() or state.research_only:
             po.meta["daily_trade_limit"] = daily_trade_limit(state)
         state.league.link(state, po, pick, now)
     if pick.get("model") and not hasattr(state, "book_id"):
