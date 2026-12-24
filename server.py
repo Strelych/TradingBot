@@ -23,6 +23,8 @@ import adaptive
 import exit_study
 import grid_study
 import pilot
+import study16
+import horizons16
 import fast_learning
 import psutil
 import market
@@ -38,7 +40,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.3.0-paper"
+VERSION = "v16.3.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -1069,6 +1071,8 @@ async def apply_symbols(changes, automatic=False):
         state.grid.retire(old - new, time.time())
     if old - new and hasattr(state, "pilot"):
         state.pilot.retire(old - new, time.time())
+    if old - new and hasattr(state, "v16"):
+        state.v16.retire(old - new, time.time())
     for x in new ^ old:
         state.frames.pop(x, None)
         state.last_book.pop(x, None)
@@ -1444,9 +1448,11 @@ async def lifespan(app):
             state.market.manual = True
         await rotate_pairs(CONFIG["symbols"])
         state.league = adaptive.League(sys.modules[__name__], state, time.time())
+        state.capital_only = True
         state.study = exit_study.Observer(state.league)
         state.grid = grid_study.Observer(state.league)
         state.pilot = pilot.Observer(state.league)
+        state.v16 = study16.Observer(state.league)
         feeds = [
             bybit_ws_handler(),
             refresh_frames(),
@@ -1454,6 +1460,7 @@ async def lifespan(app):
             state.market.writer(),
             learning.run(state.lab),
             fast_learning.run(state.pilot),
+            horizons16.run(state.v16),
             validation.run(state.lab, CONFIG),
         ]
         if state.auto_pairs:
@@ -1485,6 +1492,8 @@ async def lifespan(app):
                 state.grid.close()
             if hasattr(state, "pilot"):
                 state.pilot.close()
+            if hasattr(state, "v16"):
+                state.v16.close()
         await close_http_session()
         state.db_conn.close()
 
@@ -1942,6 +1951,9 @@ def block_reason(symbol, now, spread, frame, active, fee=0, account=None):
         return "входы выключены"
     if not frame or now - frame["ts"] > 60:
         return "нет свежих свечей или параметров контракта"
+    if state is main_account() and getattr(state, "capital_only", False):
+        if not capital_approved(state.lab.winner(symbol, now)):
+            return AWAITING_VALIDATION
     if (
         hasattr(state, "lab")
         and state.lab.winner(symbol, now).get("strategy") != active
@@ -2081,10 +2093,17 @@ def fill(po, now, frame, account=None):
     state.save_stats()
 
 
+def capital_approved(pick):
+    return bool(pick.get("lane") == "validated" and pick.get("eligible")
+                and pick.get("reason") == "допуск" and (pick.get("lower") or 0)>0)
+
+
 def submit(symbol, active, sig, now, frame, spread, imbalance, bid, ask, account=None):
     state = account if account is not None else main_account()
     paper_engine = engine_for(account)
     pick = state.lab.winner(symbol, now) if hasattr(state, "lab") else {}
+    if state is main_account() and getattr(state, "capital_only", False) and not capital_approved(pick):
+        return AWAITING_VALIDATION
     if hasattr(state, "lab") and pick.get("side") != sig.side:
         return "направление не подтверждено"
     practice = pick.get("lane") == "practice"
@@ -2324,6 +2343,16 @@ def manage_position(pos, px, atr, now, *, variant=None):
         tact *= variant.get("activation", 1)
         tmult *= variant.get("distance", 1)
         tmin *= variant.get("distance", 1)
+        if "be_r" in variant:
+            unit = meta["risk"] / (qty * entry)
+            be = unit * variant["be_r"]
+            # A trailing stop must not silently activate the old early lock.
+            tact = max(tact, be)
+        if variant.get("volatility"):
+            tact = max(be, 1.5 * atr / entry)
+            tmult, tmin = 2.0, 0.001
+        if variant.get("fixed"):
+            be, tact = 0, 999
     grace = now - pos["timestamp"] < get_param(symbol, "grace_seconds")
     slip = CONFIG["slippage_bps"] / 10000
     rate = CONFIG["commission_taker"]
@@ -2474,6 +2503,10 @@ def process_tick(symbol, now, account=None):
             reason
             or po.strategy != active
             or (
+                state is main_account() and getattr(state, "capital_only", False)
+                and (po.meta.get("lane")!="validated" or state.lab.winner(symbol, now).get("level")!=po.grid_level)
+            )
+            or (
                 hasattr(state, "lab")
                 and state.lab.winner(symbol, now).get("side") != po.side
             )
@@ -2616,7 +2649,9 @@ def market_health(now):
         paper=True,
         eligible=sum(state.lab.approved.values()) if hasattr(state, "lab") else None,
         shadow=len(state.lab.open) if hasattr(state, "lab") else None,
-        practice=hasattr(state, "lab") and CONFIG["paper_exploration"],
+        practice=hasattr(state, "lab") and CONFIG["paper_exploration"] and not getattr(state,"capital_only",False),
+        research_practice=hasattr(state,"lab") and CONFIG["paper_exploration"],
+        capital_only=getattr(state,"capital_only",False),
         risk_halt=bool(state.guard.get("daily") or state.guard.get("halted")),
         ws_connected=state.ws_connected,
         fresh=sum(fresh_book(s, now) for s in CONFIG["symbols"]),
@@ -2732,6 +2767,8 @@ def tick(now):
             state.grid.tick(now)
         if hasattr(state, "pilot"):
             state.pilot.tick(now)
+        if hasattr(state, "v16"):
+            state.v16.tick(now)
     if now - state.last_snapshot >= 10:
         rows = [
             (now, s, b["price"], b["imbalance"], b["signal"], b.get("trend", "UNKNOWN"))
@@ -3011,7 +3048,8 @@ async def research_report():
     return dict(
         shadow=len(lab.open),
         progress=lab.progress(time.time()),
-        practice=CONFIG["paper_exploration"],
+        practice=CONFIG["paper_exploration"] and not getattr(state,"capital_only",False),
+        research_practice=CONFIG["paper_exploration"],
         rest_budget=state.pacer.report(),
         groups=[
             dict(
@@ -3034,6 +3072,13 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
+@app.get("/api/v16-study")
+async def study16_api():
+    if not hasattr(state, "v16"):
+        return {"error": "Для v16 нужен виртуальный поток Bybit"}
+    return dict(state.v16.report(), capital_only=state.capital_only)
 
 
 @app.get("/api/pilot-study")

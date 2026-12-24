@@ -137,6 +137,8 @@ class Adapter:
             reason=(f"Оценка {pick['expected']:.3f} R" if pick else "нет подтверждённого преимущества")
             if pick.get("lane") == "practice":
                 reason="Учебный вход · риск до 0,1%"
+            elif not pick and getattr(self.state,"capital_only",False):
+                reason="Основной счёт ждёт подтверждённого преимущества"
             elif not pick and self.CONFIG.get("paper_exploration"):
                 reason="Ожидание учебного сигнала"
             self.canary[symbol]=rm

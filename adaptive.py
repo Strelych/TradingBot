@@ -574,6 +574,16 @@ class League:
                 return pick
             return {}
         rows = [r for r in source["candidates"] if r["eligible"] or r["practice"]]
+        if role == "capital":
+            # Main-only. Never relax the shared exploration flag, change the
+            # paired books, or let a stale research decision open a new trade.
+            rows = [
+                r for r in rows if r["eligible"] and r["reason"] == "допуск"
+                and self.lab.approved.get((r["strategy"],r["side"]), False)
+                and 0 <= now-self.lab.checked < 7200
+                and (r["score"].get("lower") or 0) > 0
+                and self.multiplier(self.main,r["strategy"],r["side"])
+            ]
         if role == "candidate":
             rows = [
                 r
@@ -583,7 +593,11 @@ class League:
             ]
         if not rows:
             return {}
-        if role == "research":
+        if role == "capital" and not self.promoted:
+            # Keep the existing baseline order until the paired review promotes
+            # a challenger. Independently verified entries only in either case.
+            r = rows[0]
+        elif role == "research":
             r = min(rows, key=lambda r: r["score"]["n"])
         else:
             r = max(rows, key=lambda r: r["score"]["lower"])
@@ -591,7 +605,7 @@ class League:
             r,
             lane="validated" if r["eligible"] else "practice",
             lower=r["score"]["lower"],
-            model=self.model_name if role == "candidate" else None,
+            model=self.model_name if role == "candidate" or (role=="capital" and self.promoted) else None,
         )
 
     def link(self, b, po, pick, now):

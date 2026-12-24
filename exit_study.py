@@ -162,8 +162,8 @@ def partial(bot, g, p, px, mid, ts):
     p["qty"] = round(units - q, 10)
 
 
-def advance(bot, g, p, rule, ts, px, mid, atr, metric):
-    cfg = RULES[rule]
+def advance(bot, g, p, rule, ts, px, mid, atr, metric, *, variant=None):
+    cfg = RULES[rule] if variant is None else variant
     if ts > p["timestamp"]:
         risk.charge(p, metric, ts)
     m = p["meta"]

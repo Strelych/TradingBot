@@ -235,6 +235,41 @@
   <p id="learn-gate"></p>
  </div>
  <div class="section">
+  <div class="section-title">v16.3 · сравнение исследовательских портфелей</div>
+  <p id="v16-status" role="status"></p>
+  <div id="v16-content" hidden>
+   <div class="chips" id="v16-head"></div>
+   <div class="ops-table" id="v16-books"></div>
+   <p id="v16-legend"></p>
+   <svg id="v16-chart" viewBox="0 0 760 145" style="width:100%;max-height:210px" role="img" aria-label="Изменение капитала четырёх исследовательских портфелей относительно 500 USDT"></svg>
+   <p>У каждого счёта свои 500 виртуальных USDT. График учитывает открытые позиции. Линии совпадают при одинаковом капитале. Счета не участвуют в допуске кандидата.</p>
+   <p>Alpha проверяет повторный тест уровня в TREND v2. Maker ставит лимиты по TREND v2, PULLBACK v3 и GRID v3. Selective ждёт положительной нижней оценки после увеличенных расходов. Adaptive Exit проверяет сопровождение рыночных входов по ATR.</p>
+   <div class="ops-table" id="v16-open"></div>
+   <details><summary>Стратегии и направления по закрытым сделкам</summary>
+    <div class="ops-table" id="v16-recipes"></div>
+   </details>
+   <details open><summary>Устойчивость и комиссии</summary>
+    <p id="v16-fees"></p><div class="ops-table" id="v16-proof"></div>
+    <p>Проверяем 30 дней, 100 непересекающихся закрытий, 20 активных дней, PF от 1,2, просадку меньше 5%, готовность данных от 95% и прибыль при повышенных расходах, без лучшей сделки и без лучшей пары. Автопереход отключён.</p>
+   </details>
+   <details open><summary>Прогноз движения цены · CatBoost</summary>
+    <p id="v16-model"></p><div class="ops-table" id="v16-errors"></div>
+    <p>Прогноз в базисных пунктах по направлению сигнала. 100 б.п. равны 1%. Сравниваем среднюю абсолютную ошибку модели с прогнозом нулевого движения. Оценки справочные.</p>
+    <div class="ops-table" id="v16-forecast"></div>
+   </details>
+   <details><summary>Maker · качество исполнения лимитных заявок</summary>
+    <p id="v16-maker"></p><div class="ops-table" id="v16-orders"></div>
+    <p>Проверка минимального объёма длится до 180 секунд. После исполнения смотрим движение против входа на 60-й секунде, возврат к исходной середине стакана и чистый результат через 5 минут.</p>
+   </details>
+   <details><summary>Adaptive Exit · сравнение на одинаковых входах</summary>
+    <p id="v16-match"></p><div class="ops-table" id="v16-exits"></div>
+   </details>
+   <details><summary>Решения и причины ожидания</summary>
+    <div class="ops-table" id="v16-reasons"></div><div class="ops-table" id="v16-recent"></div>
+   </details>
+  </div>
+ </div>
+ <div class="section">
   <div class="section-title">v15.3 · отдельный исследовательский портфель</div>
   <p id="pilot-status" role="status"></p>
   <div id="pilot-content" hidden>
@@ -772,6 +807,48 @@ function compareLines(report,names=roles,prefix='learn'){
  add('text',{x:690,y:142,fill:'#b7c1d0','font-size':12},'Сейчас');
  $(prefix+'-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+names[k]+'   ';el.style.marginRight='12px';return el}));
 }
+function renderV16(r){
+ const available=!!r?.books&&!r.error;
+ $('v16-content').hidden=!available;
+ $('v16-status').textContent=available?(r.capital_only?'Основной портфель принимает только подтверждённые сигналы. Учебные входы отделены.':'Проверьте режим основного портфеля'):r?.error||'Данные v16 временно недоступны';
+ if(!available)return;
+ const labels={alpha:'Alpha',maker:'Maker',selective:'Selective',adaptive_exit:'Adaptive Exit'};
+ const keys=Object.keys(labels),books=r.books;
+ const fmt=(n,d=3)=>n==null?'—':Number(n).toFixed(d);
+ const pct=n=>n==null?'—':fmt(n*100,2)+'%';
+ const side=v=>v==='Buy'?'Long':v==='Sell'?'Short':'';
+ const when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
+ chips('v16-head',['Старт '+when(r.start),'Снимок '+when(r.last),'Готовность '+pct(r.ready),'Разрывов '+r.gaps,'Прошло дней '+Math.max(0,Math.floor((r.last-r.start)/86400))+' / 30']);
+ cells('v16-books',['Счёт','Статус','Капитал, USDT','Закрытый PnL','Макс. просадка','PF','Закрыто','Открыто','Заявок','За сутки UTC'],keys.map(k=>{
+  const b=books[k];
+  return [labels[k],b.halted?'Стоп 5%':b.daily?'Дневной стоп':b.stale?'Нет цены':b.positions||b.pending?'В работе':'Ожидание',fmt(b.equity),fmt(b.net),pct(b.dd),b.loss===0&&b.profit>0?'Без потерь':fmt(b.pf,2),b.trades,b.positions,b.pending,dailyTrades(b)];
+ }));
+ const days=r.curve.map((p,i)=>Object.fromEntries(keys.map((k,j)=>[k,p[j+1]-(i?r.curve[i-1][j+1]:500)])));
+ compareLines({...books,days},labels,'v16');
+ cells('v16-recipes',['Счёт','Стратегия','Сторона','Сделок','Прибыльных','Чистый PnL, USDT'],keys.flatMap(k=>Object.entries(books[k].recipes||{}).map(([name,v])=>{
+  const [recipe,d]=name.split(':');return [labels[k],recipe,side(d),v.n,v.wins,fmt(v.net)];
+ })));
+ cells('v16-open',['Счёт','Тип','Пара','Стратегия','Сторона','Цена','Объём'],keys.flatMap(k=>[...books[k].open.map(p=>[labels[k],'Позиция',p.symbol,p.strategy,side(p.side),p.price,p.qty]),...books[k].orders.map(p=>[labels[k],'Лимит',p.symbol,p.recipe,side(p.side),p.price,p.qty])]));
+ const rate=c=>[c.maker,c.taker].map(n=>fmt(n*100,3)+'%').join(' / ');
+ $('v16-fees').textContent='Мейкер / тейкер · симулятор '+rate(r.fees)+' · сценарий VIP 0 '+rate(r.reference)+'. Одинаковые цены и объёмы закрытых сделок. В стрессовом сценарии дополнительно вычитается половина расчётных расходов.';
+ cells('v16-proof',['Счёт','Независимые','Активные дни','VIP 0','Расходы ×1,5','Без лучшей сделки','Без лучшей пары','Условия'],keys.map(k=>{
+  const b=books[k],checks=Object.values(b.checks);
+  return [labels[k],b.independent+' / 100',b.active+' / 20',...[b.vip,b.stress,b.without_best,b.without_pair].map(n=>b.trades?fmt(n):'—'),checks.filter(Boolean).length+' / '+checks.length];
+ }));
+ const m=r.ml||{},hs=['5','15','60','240'];
+ $('v16-model').textContent=r.ml_error||(m.checked?'Проверено '+when(m.checked)+' · граница проверки '+when(m.split)+' · следующая проверка '+when(m.next)+' · пропуски котировок '+(m.counts.gaps||0).toLocaleString('ru-RU'):'Подготовка разметки за 7 дней');
+ cells('v16-errors',['Модель','Обучение','Проверка','Без допуска',...hs.map(h=>h+' мин · модель / ноль')],Object.entries(m.models||{}).map(([k,v])=>[side(k),v.training,v.validation,v.rejected,...hs.map(h=>v.errors?fmt(v.errors[h].mae,1)+' / '+fmt(v.errors[h].zero,1):'—')]));
+ cells('v16-forecast',['Пара','Сигнал','Сторона',...hs.map(h=>h+' мин'),'Режим сохранится 1 ч','Отбор'],r.forecasts.map(p=>[p.symbol,p.strategy,side(p.side),...hs.map(h=>fmt(p.forecast?.bps?.[h],1)),pct(p.forecast?.stable),p.reason]));
+ const a=r.execution;
+ $('v16-maker').textContent='Завершено проверок '+a.samples+' · исполнено '+a.fills+' · в работе '+a.pending+' · исключено '+a.excluded+' · ошибка Брайера '+fmt(a.brier,4);
+ cells('v16-orders',['Группа','Заявок','Исполнено','Вероятность','Против входа','Возврат','Б.п. на исполнение','Б.п. на заявку'],Object.entries(a.groups).map(([k,v])=>[k.replaceAll(':',' · '),v.n,v.fills,pct(v.fill),pct(v.adverse),pct(v.recovery),fmt(v.net,2),fmt(v.per_order,2)]));
+ const x=r.matched,names={base:'Действующие правила',one:'Безубыток после 1 R',later:'Безубыток после 1,5 R',fixed:'Фиксированные стоп и цель',half:'Половина после 1 R',atr:'Трейлинг по ATR'};
+ $('v16-match').textContent='Завершено групп '+x.finished+' · в работе '+x.pending+' · исключено '+x.excluded+'. Каждая группа учитывается только после всех шести выходов.';
+ cells('v16-exits',['Выход','Прибыльных','По стопу','Частичных','Результат, R','Расходы ×1,5, R'],Object.entries(x.rules).map(([k,v])=>[names[k],v.wins,v.stops,v.partial,x.finished?fmt(v.r):'—',x.finished?fmt(v.stress):'—']));
+ cells('v16-reasons',['Счёт','Причина пропуска','Записей'],keys.flatMap(k=>Object.entries(books[k].blocked).map(([why,n])=>[labels[k],why,n])));
+ const kinds={placed:'Заявка',fill:'Вход',cancel:'Отмена',closed:'Выход',execution:'Проверка лимита',decision:'Оценка',matched:'Сравнение выходов'};
+ cells('v16-recent',['Время','Счёт','Событие','Пара','Стратегия','Сторона','Причина','PnL'],r.recent.slice().reverse().map(v=>[when(v.ts),labels[v.variant],kinds[v.kind]||v.kind,v.symbol,v.recipe||v.decision?.recipe||v.strategy,side(v.side),v.reason,fmt(v.net)]));
+}
 function renderPilot(r){
  const available=!!r?.books&&!r.error;
  $('pilot-content').hidden=!available;
@@ -880,7 +957,8 @@ async function loadSelf(){
  const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
  const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
  try{
-  const [pairs,e,l,d,p,ex,study,grid,pilot]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study','grid-study','pilot-study'].map(x=>x.endsWith('-study')?requestOps(x).catch(()=>null):requestOps(x)));
+  const [pairs,e,l,d,p,ex,study,grid,pilot,v16]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study','grid-study','pilot-study','v16-study'].map(x=>x.endsWith('-study')?requestOps(x).catch(()=>null):requestOps(x)));
+  try{renderV16(v16)}catch(err){renderV16(null);console.error(err)}
   try{renderPilot(pilot)}catch(err){renderPilot(null);console.error(err)}
   try{renderGrid(grid)}catch(err){renderGrid(null);console.error(err)}
   renderExitStudy(study);

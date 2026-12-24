@@ -47,7 +47,7 @@ if uncap_research:
     saved["research_daily_trade_limit"] = 0
     config.write_text(json.dumps(saved))
 (root / "research").mkdir()
-for filename in ("exit_study.db", "grid_study.db", "pilot153.db"):
+for filename in ("exit_study.db", "grid_study.db", "pilot153.db","study16.db"):
     path = source / "research" / filename
     if path.exists():
         with (
@@ -65,6 +65,8 @@ import exit_study
 import grid_study
 import pilot
 import fast_learning
+import study16
+import horizons16
 import storage
 
 assert bot.DATA == root
@@ -111,6 +113,18 @@ for i in range(2):
     st.study = exit_study.Observer(st.league)
     st.grid = grid_study.Observer(st.league)
     st.pilot = pilot.Observer(st.league)
+    st.capital_only = True
+    st.v16 = study16.Observer(st.league)
+    assert not st.v16.error and not st.v16.report()["admissible"]
+    if not i and os.getenv("TEST_V16"):
+        before = json.dumps(st.league.dump(),sort_keys=True)
+        m = horizons16.train(root,st.league.version,now)
+        info, models = horizons16.load(root,st.league.version)
+        assert info["dataset"] == m["dataset"]
+        assert not (root/"ml"/"registry.json").exists()
+        assert json.dumps(st.league.dump(), sort_keys=True)==before
+        print("v16 forecast", info["counts"],info["models"], flush=True)
+        if os.getenv("TEST_V16")=="require":assert len(models)==2
     assert not st.pilot.error
     assert not st.pilot.report()["admissible"]
     if not i and os.getenv("TEST_PILOT"):
@@ -126,10 +140,12 @@ for i in range(2):
         for role in ("control", "candidate"):
             assert bot.daily_trade_limit(st.league.books[role]) == saved["max_daily_trades"]
     if not i:
+        before16=st.v16.report()
         pilot_before = st.pilot.report()
         grid_before = st.grid.report()
         exit_before = st.study.report()
     else:
+        assert st.v16.report()==before16
         assert st.pilot.report() == pilot_before
         assert st.grid.report() == grid_before
         assert st.study.report()["pullback"] == exit_before["pullback"]
@@ -138,6 +154,9 @@ for i in range(2):
     if i or not frozen:
         bot.tick(now)
     assert not st.study.error
+    assert not st.v16.error
+    assert st.v16.report()["series"].endswith(st.league.version)
+    json.dumps(st.v16.report(),allow_nan=False)
     assert not st.grid.error
     assert not st.pilot.error
     assert st.pilot.report()["series"].endswith(st.league.version)
@@ -163,6 +182,8 @@ for i in range(2):
     st.study.close()
     st.grid.close()
     st.pilot.close()
+    st.v16.close()
+    assert not st.v16.error
     assert not st.pilot.error
     assert not st.grid.error
     if frozen:

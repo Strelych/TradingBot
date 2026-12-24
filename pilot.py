@@ -268,6 +268,16 @@ class Study(grid_study.Study):
             cost=cost,
         )
 
+    def pending_signal(self, po, frame):
+        return po.strategy == "GRID" or any(
+            r["strategy"] == po.strategy and r["side"] == po.side
+            and (r["practice"] or r["eligible"])
+            for r in self.lab.ranks.get(po.symbol, {}).get("candidates", [])
+        )
+
+    def expiry(self, po):
+        return 600 if po.strategy=="GRID" else self.bot.CONFIG["order_timeout_seconds"]
+
     def manage(self, b):
         bot, now = self.bot, self.now
         bot.roll_day(now, b)
@@ -295,19 +305,11 @@ class Study(grid_study.Study):
                 )
                 if not reason and (
                     now - po.created_at
-                    >= (600 if a == "GRID" else bot.CONFIG["order_timeout_seconds"])
+                    >= self.expiry(po)
                     or not self.multiplier(b, a, po.side)
                     or not bot.CONFIG["paper_exploration"]
                     or bot.get_param(s, "strategy") not in ("AUTO", a)
-                    or (
-                        a != "GRID"
-                        and not any(
-                            r["strategy"] == a
-                            and r["side"] == po.side
-                            and (r["practice"] or r["eligible"])
-                            for r in self.lab.ranks.get(s, {}).get("candidates", [])
-                        )
-                    )
+                    or not self.pending_signal(po, frame)
                     or bot.get_param(s, "allowed_side") not in ("BOTH", po.side)
                     or bot.total_notional(account=b) > bot.CONFIG["max_total_notional"]
                     or (

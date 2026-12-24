@@ -482,6 +482,8 @@ class Lab:
 
     def winner(self, s, now):
         if hasattr(self, "league"):
+            if getattr(getattr(self.league,"main",None), "capital_only", False):
+                return self.league.choose(s, now, "capital")
             return self.league.choose(
                 s, now, "candidate" if self.league.promoted else "control"
             )

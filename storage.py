@@ -199,7 +199,7 @@ def sha(path):
 
 
 PRIVATE_DB = "pilot153.db"
-RESEARCH_DBS = (PRIVATE_DB, "exit_study.db", "grid_study.db")
+RESEARCH_DBS = (PRIVATE_DB, "exit_study.db", "grid_study.db", "study16.db")
 
 
 def verify(folder):
@@ -365,9 +365,10 @@ class Store:
         self.pending.append((rows, equity, decisions, pulse))
 
     def flush(self):
-        with closing(sqlite3.connect(self.root / "market_data.db")) as db:
+        with closing(sqlite3.connect(self.root / "market_data.db",timeout=15)) as db:
             while self.pending:
-                rows, equity, decisions, pulse = self.pending.popleft()
+                packet = self.pending[0]
+                rows, equity, decisions, pulse = packet
                 with db:
                     db.executemany(
                         "INSERT INTO market_snapshots(timestamp,symbol,price,imbalance,signal,trend) VALUES(?,?,?,?,?,?)",
@@ -379,6 +380,10 @@ class Store:
                         db.execute(
                             "INSERT OR REPLACE INTO heartbeat VALUES(?,?,?)", pulse
                         )
+                # Retry the same batch after a rollback. A full deque may have
+                # dropped the first element while this transaction was waiting.
+                if self.pending and self.pending[0] is packet:
+                    self.pending.popleft()
 
     def files(self, now):
         sizes = {k: 0 for k in BUDGET}
@@ -440,7 +445,7 @@ class Store:
             self.measure()
             victims = self.files(now)
             with closing(
-                sqlite3.connect(self.root / "market_data.db", timeout=3)
+                sqlite3.connect(self.root / "market_data.db", timeout=15)
             ) as db:
                 tables = [
                     ("market_snapshots", "timestamp", 7),

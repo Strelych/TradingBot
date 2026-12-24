@@ -13,7 +13,7 @@ let socket;
 const errors = [];
 w.WebSocket = class { constructor() { socket = this; } };
 w.console.error = (...args) => errors.push(args);
-w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid,renderPullback,renderPilot};');
+w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid,renderPullback,renderPilot,renderV16};');
 
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
@@ -45,6 +45,23 @@ try {
     equity:500.01,positions:0,trades:31,daily_trades:31,daily_trade_limit:0,net:.01,avg_r:.04,dd:.002,stress:-.001,
     move30:[-.002,1],move60:[0,0],missed:0,reasons:{'смена стороны':1},blocked:{}};
   const probe={...gridRow, open:[],blocked:{'Проверка':5}};
+  const research={...probe,orders:[],checks:{days:false},independent:3,active:1};
+  w.testView.renderV16({start:200,last:300,gaps:0,ready:.99,capital_only:true,
+    books:{alpha:research,maker:research,selective:research,adaptive_exit:research},
+    recent:[],curve:[[200,500,500,500,500],[300,501,499,500,500]],forecasts:[
+      {side:'Sell',symbol:'SOLUSDT',strategy:'TREND',forecast:{bps:{60:-3.7},stable:.4}}],
+    fees:{maker:.0005,taker:.001},reference:{maker:.0002,taker:.00055},
+    matched:{rules:{base:{wins:0}},finished:0,pending:1,excluded:0},
+    execution:{samples:2,fills:0,pending:1,excluded:0,brier:null,groups:{}},
+    ml:{checked:245,counts:{},models:{Buy:{training:180,validation:29,rejected:172}}}});
+  assert.equal(find('#v16-content').hidden,false);
+  assert.match(find('#v16-books').textContent,/Adaptive Exit/);
+  assert.match(find('#v16-errors').textContent,/180/);
+  assert.match(find('#v16-forecast').textContent,/-3.7/);
+  assert.equal(w.document.querySelectorAll('#v16-chart polyline').length,4);
+  assert.ok(!find('#v16-content').textContent.includes('NaN'));
+  w.testView.renderV16(null);
+  assert.equal(find('#v16-content').hidden,true);
   w.testView.renderPilot({start:200,last:300,gaps:0,books:{pilot:probe,grid3:probe,pullback2:probe},
     recent:[],curve:[[200,500,500,500],[300,501,499,500]],choices:[],ml:{training:630,validation:129}});
   assert.equal(find('#pilot-content').hidden,false);
