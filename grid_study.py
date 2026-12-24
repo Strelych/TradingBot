@@ -108,13 +108,17 @@ def count(group, key):
 class Study:
     """Private execution callbacks for adaptive.Account and the paper engine."""
 
+    revision = REVISION
+    accounts = VARIANTS
+    database = "grid_study.db"
+
     def __init__(self, source):
         self.source = source
         self.main, self.bot, self.lab = source.main, source.bot, source.lab
         self.now = source.now
         self.version = source.version
-        self.key = REVISION + ":" + self.version
-        self.path = source.root / "research" / "grid_study.db"
+        self.key = self.revision + ":" + self.version
+        self.path = source.root / "research" / self.database
         self.path.parent.mkdir(exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
@@ -129,18 +133,18 @@ class Study:
                 last=0,
                 gaps=0,
                 history={},
-                stats={k: counters() for k in VARIANTS},
+                stats={k: counters() for k in self.accounts},
                 recent=[],
             ),
         )
         self.books = {
-            k: adaptive.Account(self, k, state.get("books", {}).get(k), grid=True)
-            for k in VARIANTS
+            k: adaptive.Account(self, k, state.get("books", {}).get(k), research_only=True)
+            for k in self.accounts
         }
         self.events = []
         self.saved = 0
         self.job = None
-        self.pool = ThreadPoolExecutor(1, thread_name_prefix="grid-study")
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix=self.revision)
 
     @property
     def fault(self):
@@ -479,24 +483,27 @@ class Study:
 class Observer:
     """Contain errors in the research module, including startup and shutdown."""
 
+    factory = Study
+    label = "GRID"
+
     def __init__(self, source):
         self.error = None
         self.study = None
         try:
-            self.study = Study(source)
+            self.study = self.factory(source)
         except Exception:
             self.fail()
 
     def fail(self):
-        self.error = "Исследование GRID приостановлено. Проверьте журнал сервера."
-        log.exception("GRID study failed")
+        self.error = f"Исследование {self.label} приостановлено. Проверьте журнал сервера."
+        log.exception("%s study failed", self.label)
 
     def tick(self, now):
         if not self.error:
             try:
                 if self.study.version != self.study.source.version:
                     self.study.close()
-                    self.study = Study(self.study.source)
+                    self.study = self.factory(self.study.source)
                 self.study.tick(now)
             except Exception:
                 self.fail()

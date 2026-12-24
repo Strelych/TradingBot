@@ -173,10 +173,10 @@ class Account:
         "invalid",
     )
 
-    def __init__(self, league, name, raw=None, *, grid=False):
+    def __init__(self, league, name, raw=None, *, research_only=False):
         self.league = league
         self.book_id = name
-        self.research_only = name == "research" or grid
+        self.research_only = name == "research" or research_only
         self.shadow = name.startswith("shadow:")
         self.adaptive_policy = name != "control"
         self.lab = self
@@ -238,6 +238,7 @@ class Account:
             **m,
             net=self.stats["total_pnl"],
             equity=self.guard.get("equity", 500),
+            halted=self.guard.get("halted", False),
             trades=self.stats["total_trades"],
             daily_trades=self.daily_trades,
             daily_trade_limit=self.league.bot.daily_trade_limit(self),
@@ -639,6 +640,7 @@ class League:
             po.strategy,
             po.side,
             meta.get("decision", ""),
+            reason=meta.get("cancel_reason", "") if kind == "cancel" else "",
             body=dict(qty=po.qty, requested=meta.get("requested_qty", po.qty)),
         )
         if (

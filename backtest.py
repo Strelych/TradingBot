@@ -182,7 +182,11 @@ def main():
         import server
 
         logging.getLogger("BotServer").setLevel(logging.WARNING)
-        print(json.dumps(replay(server, stream, args), indent=2))
+        try:
+            print(json.dumps(replay(server, stream, args), indent=2))
+        finally:
+            # Windows cannot remove the temporary folder with a live SQLite handle.
+            server.adapter.adapter.kn_conn.close()
 
 
 if __name__ == "__main__":

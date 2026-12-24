@@ -13,7 +13,7 @@ let socket;
 const errors = [];
 w.WebSocket = class { constructor() { socket = this; } };
 w.console.error = (...args) => errors.push(args);
-w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid,renderPullback};');
+w.eval(find('script').textContent+'\nwindow.testView={hRow,money,aggRows,renderGrid,renderPullback,renderPilot};');
 
 function tick(i, side) {
   socket.onmessage({data: JSON.stringify({
@@ -44,6 +44,16 @@ try {
   const gridRow={placed:2,pending:0,cancelled:1,filled:1,partial:0,fill_rate:.5,avg_wait:12.43,
     equity:500.01,positions:0,trades:31,daily_trades:31,daily_trade_limit:0,net:.01,avg_r:.04,dd:.002,stress:-.001,
     move30:[-.002,1],move60:[0,0],missed:0,reasons:{'смена стороны':1},blocked:{}};
+  const probe={...gridRow, open:[],blocked:{'Проверка':5}};
+  w.testView.renderPilot({start:200,last:300,gaps:0,books:{pilot:probe,grid3:probe,pullback2:probe},
+    recent:[],curve:[[200,500,500,500],[300,501,499,500]],choices:[],ml:{training:630,validation:129}});
+  assert.equal(find('#pilot-content').hidden,false);
+  assert.match(find('#pilot-books').textContent,/PULLBACK v2/);
+  assert.match(find('#pilot-books').textContent,/без лимита/);
+  assert.match(find('#pilot-ml').textContent,/630/);
+  assert.equal(w.document.querySelectorAll('#pilot-chart polyline').length,3);
+  w.testView.renderPilot(null);
+  assert.equal(find('#pilot-content').hidden,true);
   w.testView.renderGrid({variants:{base:gridRow,A:gridRow,B:gridRow,C:gridRow},recent:[],hold:120,threshold:.15});
   assert.equal(find('#grid-content').hidden,false);
   assert.match(find('#grid-orders').textContent,/50.000%/);

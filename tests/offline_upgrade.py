@@ -47,7 +47,7 @@ if uncap_research:
     saved["research_daily_trade_limit"] = 0
     config.write_text(json.dumps(saved))
 (root / "research").mkdir()
-for filename in ("exit_study.db", "grid_study.db"):
+for filename in ("exit_study.db", "grid_study.db", "pilot153.db"):
     path = source / "research" / filename
     if path.exists():
         with (
@@ -63,6 +63,8 @@ import validation
 import adaptive
 import exit_study
 import grid_study
+import pilot
+import fast_learning
 import storage
 
 assert bot.DATA == root
@@ -102,21 +104,33 @@ for i in range(2):
         ):
             assert restored[key] == frozen[key], key
         for name, book in frozen["books"].items():
-            for field in ("stats", "open_positions", "metrics"):
+            for field in ("stats", "open_positions", "metrics", "guard"):
                 assert restored["books"][name][field] == book[field], (name, field)
             assert restored["books"][name]["pending"] == book["pending"]
             assert restored["books"][name]["balance"] == book["balance"]
     st.study = exit_study.Observer(st.league)
     st.grid = grid_study.Observer(st.league)
+    st.pilot = pilot.Observer(st.league)
+    assert not st.pilot.error
+    assert not st.pilot.report()["admissible"]
+    if not i and os.getenv("TEST_PILOT"):
+        before = json.dumps(st.league.dump(), sort_keys=True)
+        ml = fast_learning.train(root, st.league.signature, now)
+        info, model = fast_learning.load(root, st.league.signature)
+        assert ml["dataset"] == info["dataset"] and not (root/"ml"/"registry.json").exists()
+        assert json.dumps(st.league.dump(), sort_keys=True) == before
+        print("Pilot model", info["training"], info["validation"], info["excluded"], info["counts"], info.get("fill"), info["status"],flush=True)
     if uncap_research:
         assert bot.daily_trade_limit(st.league.books["research"]) == 0
         assert all(bot.daily_trade_limit(b) == 0 for b in st.grid.study.books.values())
         for role in ("control", "candidate"):
             assert bot.daily_trade_limit(st.league.books[role]) == saved["max_daily_trades"]
     if not i:
+        pilot_before = st.pilot.report()
         grid_before = st.grid.report()
         exit_before = st.study.report()
     else:
+        assert st.pilot.report() == pilot_before
         assert st.grid.report() == grid_before
         assert st.study.report()["pullback"] == exit_before["pullback"]
         assert st.study.report()["complete"] == exit_before["complete"]
@@ -125,6 +139,9 @@ for i in range(2):
         bot.tick(now)
     assert not st.study.error
     assert not st.grid.error
+    assert not st.pilot.error
+    assert st.pilot.report()["series"].endswith(st.league.version)
+    json.dumps(st.pilot.report(), allow_nan=False)
     assert st.grid.report()["series"].endswith(st.league.version)
     json.dumps(st.grid.report(), allow_nan=False)
     json.dumps(st.study.report(), allow_nan=False)
@@ -145,6 +162,8 @@ for i in range(2):
     st.league.close()
     st.study.close()
     st.grid.close()
+    st.pilot.close()
+    assert not st.pilot.error
     assert not st.grid.error
     if frozen:
         assert totals(st.db_conn) == baseline

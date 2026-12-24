@@ -235,6 +235,31 @@
   <p id="learn-gate"></p>
  </div>
  <div class="section">
+  <div class="section-title">v15.3 · отдельный исследовательский портфель</div>
+  <p id="pilot-status" role="status"></p>
+  <div id="pilot-content" hidden>
+   <div class="chips" id="pilot-head"></div>
+   <div class="ops-table" id="pilot-books"></div>
+   <p>У портфеля и двух тестов по 500 виртуальных USDT. Тесты собирают примеры для новых правил входа. Счета независимы, их доходность не участвует в 30-дневном сравнении.</p>
+   <div id="pilot-legend"></div>
+   <svg id="pilot-chart" viewBox="0 0 760 145" style="width:100%;max-height:200px" role="img" aria-label="Изменение капитала v15.3 по часам в USDT"></svg>
+   <div class="section-title">Решения по текущим сигналам</div>
+   <div class="ops-table" id="pilot-choices"></div>
+   <p>Оценка в R уже учитывает расходы. Нижняя граница включает поправку на разброс результатов и дополнительную половину расчётных издержек. На направление нужно от 12 непересекающихся наблюдений.</p>
+   <div class="ops-table" id="pilot-open"></div>
+   <div class="section-title">Исследовательский CatBoost</div>
+   <div class="chips" id="pilot-ml"></div><p id="pilot-model"></p>
+   <div class="ops-table" id="pilot-folds"></div>
+   <details><summary>Выборка, ограничения и журнал решений</summary>
+    <p id="pilot-sample"></p>
+    <div class="ops-table" id="pilot-directions"></div>
+    <div class="ops-table" id="pilot-results"></div>
+    <div class="ops-table" id="pilot-limits"></div>
+    <div class="ops-table" id="pilot-records"></div>
+   </details>
+  </div>
+ </div>
+ <div class="section">
   <div class="section-title">GRID v2 · сравнение заявок и сделок</div>
   <div class="chips" id="grid-head"></div><p id="grid-status"></p>
   <div id="grid-content" hidden>
@@ -724,9 +749,9 @@ async function requestOps(path,method='GET'){
 }
 const roles={main:'Основной',control:'Контрольный',candidate:'Кандидат',research:'Исследовательский'};
 const palette=['#58a6ff','#d0d7de','#39caa1','#d2a8ff'];
-function compareLines(report){
- const svg=$('learn-chart');svg.replaceChildren();
- const keys=Object.keys(roles);
+function compareLines(report,names=roles,prefix='learn'){
+ const svg=$(prefix+'-chart');svg.replaceChildren();
+ const keys=Object.keys(names);
  const series=keys.map(k=>{
   const out=[0];for(const day of report.days)out.push(out.at(-1)+day[k]);
   out.push(report[k].equity==null?out.at(-1):report[k].equity-(report.origin?.[k]??500));return out;
@@ -745,7 +770,37 @@ function compareLines(report){
  series.forEach((xs,i)=>add('polyline',{points:xs.map((v,j)=>[64+690*j/(xs.length-1),120-105*(v-min)/range].join(',')).join(' '),fill:'none',stroke:palette[i],'stroke-width':2}));
  add('text',{x:64,y:142,fill:'#b7c1d0','font-size':12},'Старт');
  add('text',{x:690,y:142,fill:'#b7c1d0','font-size':12},'Сейчас');
- $('learn-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+roles[k]+'   ';el.style.marginRight='12px';return el}));
+ $(prefix+'-legend').replaceChildren(...keys.map((k,i)=>{const el=document.createElement('span');el.style.color=palette[i];el.textContent='● '+names[k]+'   ';el.style.marginRight='12px';return el}));
+}
+function renderPilot(r){
+ const available=!!r?.books&&!r.error;
+ $('pilot-content').hidden=!available;
+ $('pilot-status').textContent=available?'':r?.error||'Данные v15.3 недоступны';
+ if(!available)return;
+ const labels={pilot:'Портфель v15.3',grid3:'Тест GRID v3',pullback2:'Тест PULLBACK v2'};
+ const f=n=>n==null?'—':Number(n).toFixed(3);
+ const when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
+ const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
+ const keys=Object.keys(labels);
+ const tr=r.books;
+ chips('pilot-head',['Старт '+when(r.start),'Снимок '+when(r.last),'Разрывов '+r.gaps,'Без автодопуска']);
+ cells('pilot-books',['Счёт','Состояние','Капитал, USDT','Закрытый PnL','При расходах ×1,5','Макс. просадка','Открыто','Заявок сейчас','Закрыто','За сутки UTC'],keys.map(k=>{
+  const b=tr[k];return [labels[k],b.halted?'Стоп 5%':b.daily?'Дневной стоп':b.stale?'Нет котировки':b.positions||b.pending?'В работе':'Ожидание',f(b.equity),f(b.net),f(b.stress),(100*b.dd).toFixed(2)+'%',b.positions,b.pending,b.trades,dailyTrades(b)];
+ }));
+ const days=r.curve.slice(1).map((p,i)=>Object.fromEntries(keys.map((k,j)=>[k,p[j+1]-r.curve[i][j+1]])));
+ compareLines({...tr,days},labels,'pilot');
+ cells('pilot-choices',['Пара','Стратегия','Сторона','N','Оценка R','Нижняя R','Расходы R','Прогноз R','Решение'],r.choices.map(p=>[p.symbol,p.strategy,side(p.side),p.n,f(p.expected),f(p.lower),f(p.cost_r),f(p.forecast?.expected),p.reason]));
+ cells('pilot-open',['Счёт','Позиция','Стратегия','Сторона','Объём','Вход'],keys.flatMap(k=>tr[k].open.map(p=>[labels[k],p.symbol,p.strategy,side(p.side),p.qty,p.price])));
+ const m=r.ml||{};
+ chips('pilot-ml',[m.status||'Подготовка выборки','Обучение '+(m.training||0)+' / 500','Проверка '+(m.validation||0)+' / 100','Исключено на границе '+(m.purged||0)]);
+ $('pilot-model').textContent=[r.ml_error,m.artifact,'Проверено '+when(m.checked),'Следующая проверка '+when(m.next),'Прогнозы по исходным стратегиям. Модель может только отклонять входы в портфель v15.3 после проверки.'].filter(Boolean).join(' · ');
+ cells('pilot-folds',['Начало проверки','Обучение','Проверка','Отобрано','Все, R','Отобранные, R','Расходы ×1,5, R'],(m.folds||[]).map(v=>[when(v.start),v.training,v.n,v.kept,f(v.baseline),f(v.net),f(v.stress)]));
+ $('pilot-sample').textContent=m.counts?['Обучающие примеры по стратегиям',Object.entries(m.by_strategy).map(([a,n])=>a+' '+n).join(', '),'Заявок проверено '+m.counts.raw,'Последняя учтённая '+when(m.counts.last),'Исполнений в выборке '+m.counts.positives,'Модель исполнения '+(m.fill?.passed?'прошла проверку':'без допуска')].join(' · '):'Сбор данных';
+ cells('pilot-limits',['Счёт','Причина пропуска','Записей'],keys.flatMap(k=>Object.entries(tr[k].blocked).map(([why,n])=>[labels[k],why,n])));
+ cells('pilot-directions',['Стратегия','Сторона','Риск портфеля','Состояние'],Object.entries(r.directions||{}).map(([k,v])=>[k.split(':')[0],side(k.split(':')[1]),'×'+v.scale,v.paused?'На паузе':v.recovered?'Восстановление':'Проверка условий']));
+ cells('pilot-results',['Счёт','Стратегия','Сторона','Закрыто','Прибыльных','PnL, USDT'],keys.flatMap(k=>Object.entries(tr[k].results||{}).map(([a,v])=>[labels[k],a.split(':')[0],side(a.split(':')[1]),v.n,v.wins,f(v.net)])));
+ const kinds={placed:'Заявка',fill:'Вход',cancel:'Отмена',closed:'Выход',decision:'Оценка',policy:'Изменение риска'};
+ cells('pilot-records',['Время','Счёт','Событие','Пара','Стратегия','Причина','PnL'],r.recent.slice().reverse().map(v=>[when(v.ts),labels[v.variant],kinds[v.kind]||v.kind,v.symbol||'—',v.direction||[v.strategy,side(v.side)].join(' '),v.reason|| (v.scale!=null?'Риск ×'+v.scale:'—'),f(v.net)]));
 }
 function renderPullback(x){
  const note=$('pb-status');
@@ -825,7 +880,8 @@ async function loadSelf(){
  const side=s=>s==='Buy'?'Long':s==='Sell'?'Short':'';
  const choice=c=>c?.strategy?c.strategy+' '+side(c.side):'Ждать';
  try{
-  const [pairs,e,l,d,p,ex,study,grid]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study','grid-study'].map(x=>x.endsWith('-study')?requestOps(x).catch(()=>null):requestOps(x)));
+  const [pairs,e,l,d,p,ex,study,grid,pilot]=await Promise.all(['intelligence','experiments','learning/status','decisions','performance','performance?source=portfolio','exit-study','grid-study','pilot-study'].map(x=>x.endsWith('-study')?requestOps(x).catch(()=>null):requestOps(x)));
+  try{renderPilot(pilot)}catch(err){renderPilot(null);console.error(err)}
   try{renderGrid(grid)}catch(err){renderGrid(null);console.error(err)}
   renderExitStudy(study);
   const m=l.ml;
@@ -833,7 +889,7 @@ async function loadSelf(){
   cells('learn-executions',['Портфель','Стратегия','Сторона','Режим','N','В плюсе','PnL, USDT'],ex.map(x=>[roles[x.book],x.strategy,side(x.side),x.regime,x.n,pct(x.wins/x.n),fmt(x.net)]));
   chips('learn-head',[e.promoted?'Кандидат принят':e.rejected?'Откат':'Идёт сравнение',e.days.length+' / 30 дней',e.candidate.independent+' / 100 независимых сделок',e.candidate.active+' / 20 активных дней','Готовность '+pct(e.ready),'Обучение '+(n.training||0)+' / 500','Проверка '+(n.validation||0)+' / 100']);
   $('learn-state').textContent=[l.error,'Старт '+when(e.start),m.status,'Следующая проверка '+when(l.next),'Основная модель '+(l.active||'правила'),'Кандидат '+(l.challenger||'статистика')].filter(Boolean).join(' · ');
-  cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','За сутки UTC','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v,fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,dailyTrades(e[k]),fmt(e[k].pf),fmt(e[k].stress)]));
+  cells('learn-books',['Портфель','Капитал, USDT','Закрытый PnL','Просадка¹','Сделок','За сутки UTC','PF','PnL при расходах ×1,5'],Object.entries(roles).map(([k,v])=>[v+(e[k].halted?' · Стоп 5%':''),fmt(e[k].equity),fmt(e[k].net),pct(e[k].dd),e[k].trades,dailyTrades(e[k]),fmt(e[k].pf),fmt(e[k].stress)]));
   compareLines(e);
   const gates={days:'срок',trades:'сделки',active:'активные дни',net:'прибыль',edge:'преимущество',factor:'PF',drawdown:'просадка',stress:'расходы',ready:'данные',confidence:'доверительная граница'};
   const missing=Object.keys(gates).filter(k=>!e.check.checks?.[k]).map(k=>gates[k]);

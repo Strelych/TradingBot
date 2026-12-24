@@ -13,6 +13,7 @@ import zlib
 from collections import deque
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 DAY = 86400
 GB = 10**9
@@ -38,7 +39,7 @@ BUDGET = {
     "ml": 8,
     "research": 5,
     "logs": 1,
-    "backups": 8,
+    "backups": 32,
     "temp": 5,
 }
 GROUP = {
@@ -181,7 +182,12 @@ def snapshot(src, dst):
         closing(sqlite3.connect(f"{src.as_uri()}?mode=ro", uri=True)) as db,
         closing(sqlite3.connect(dst)) as out,
     ):
-        db.backup(out, pages=256)
+        # Pin the WAL read snapshot while copying. Otherwise each concurrent
+        # market write can restart a multi-GB incremental backup from page one.
+        db.execute("BEGIN")
+        db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        db.backup(out, pages=1024)
+        db.rollback()
         if out.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise ValueError("invalid backup")
         out.execute("PRAGMA journal_mode=DELETE")
@@ -192,13 +198,17 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+PRIVATE_DB = "pilot153.db"
+RESEARCH_DBS = (PRIVATE_DB, "exit_study.db", "grid_study.db")
+
+
 def verify(folder):
     manifest = json.loads((folder / "manifest.json").read_text())
     if not {"market_data.db", "knowledge.db"} <= manifest.keys():
         raise ValueError("incomplete")
     for name, digest in manifest.items():
         if (
-            name not in ("market_data.db", "knowledge.db", "config_override.json")
+            name not in ("market_data.db", "knowledge.db", "config_override.json", *RESEARCH_DBS)
             or sha(folder / name) != digest
         ):
             raise ValueError("invalid backup")
@@ -210,6 +220,9 @@ def backup(root):
     temp.mkdir(parents=True)
     for name in ("market_data.db", "knowledge.db"):
         snapshot(root / name, temp / name)
+    for name in RESEARCH_DBS:
+        if (root / "research" / name).is_file():
+            snapshot(root / "research" / name, temp / name)
     if (root / "config_override.json").exists():
         shutil.copyfile(root / "config_override.json", temp / "config_override.json")
     atomic(
@@ -233,12 +246,13 @@ def list_backups(root):
     )
 
 
-def rotate(root):
+def rotate(root, reserve=0):
     request = root / "restore.json"
     protected = json.loads(request.read_text())["name"] if request.exists() else None
     days = set()
     weeks = set()
-    for name in list_backups(root):
+    names = list_backups(root)
+    for name in names:
         dt = datetime.strptime(name[:8], "%Y%m%d")
         week = dt.isocalendar()[:2]
         if dt not in days and len(days) < 7:
@@ -247,6 +261,23 @@ def rotate(root):
             weeks.add(week)
         elif name != protected:
             shutil.rmtree(root / "backups" / name)
+    # Only after a verified snapshot has been published, reserve room for
+    # tomorrow. Never evict the latest snapshot or a pending restore.
+    if reserve and names:
+        used = backup_bytes(root / "backups")
+        for name in reversed(list_backups(root)):
+            if used + reserve <= BUDGET["backups"] * GB:
+                break
+            if name in (names[0], protected):
+                continue
+            folder = root / "backups" / name
+            size = backup_bytes(folder)
+            shutil.rmtree(folder)
+            used -= size
+
+
+def backup_bytes(folder):
+    return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
 
 
 def restore_pending(root):
@@ -264,6 +295,17 @@ def restore_pending(root):
         for suffix in ("-wal", "-shm"):
             (root / (db + suffix)).unlink(missing_ok=True)
         (root / (db + ".restore")).replace(root / db)
+    manifest = json.loads((src / "manifest.json").read_text())
+    for db in RESEARCH_DBS:
+        if db not in manifest:
+            continue
+        target = root / "research" / db
+        target.parent.mkdir(exist_ok=True)
+        tmp = target.with_suffix(".restore")
+        snapshot(src / db, tmp)
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(str(target) + suffix).unlink(missing_ok=True)
+        tmp.replace(target)
     cfg = src / "config_override.json"
     if cfg.exists():
         atomic(root / cfg.name, cfg.read_bytes())
@@ -285,6 +327,7 @@ class Store:
         self.capped = []
         self.last_cleanup = 0
         self.last_error = ""
+        self.backup_retry = 0
         self.measure()
 
     def measure(self):
@@ -485,36 +528,54 @@ class Store:
                 self.last.update(
                     checked=now, removed=removed, freed=freed, archived=archived
                 )
-                if self.heavy and not any(
+                if self.heavy and now >= self.backup_retry and not any(
                     n.startswith(time.strftime("%Y%m%d", time.gmtime()))
                     for n in list_backups(self.root)
                 ):
-                    self.create_backup()
-                self.last_error = ""
+                    try:
+                        self.create_backup(automatic=True)
+                    except (OSError, sqlite3.Error, ValueError):
+                        self.backup_retry = time.time() + 3600
+                        raise
+                if now >= self.backup_retry:
+                    self.last_error = ""
                 return self.status()
 
-    def create_backup(self):
+    def create_backup(self, automatic=False):
         if self.measure() >= 85:
             raise ValueError("low space")
         size = sum(p.stat().st_size for p in self.root.glob("*.db*"))
-        current = sum(
-            p.stat().st_size for p in (self.root / "backups").rglob("*") if p.is_file()
-        )
-        if self.last["free"] < size + 5 * GB or current + size > 8 * GB:
+        size += sum(p.stat().st_size for name in RESEARCH_DBS
+                    for p in (self.root / "research").glob(name + "*"))
+        current = backup_bytes(self.root / "backups")
+        if self.last["free"] < size + 5 * GB:
+            raise ValueError("low space")
+        if current + size > BUDGET["backups"] * GB and not automatic:
+            raise ValueError("backup budget")
+        if size > BUDGET["backups"] * GB:
             raise ValueError("backup budget")
         name = backup(self.root)
+        if automatic:
+            rotate(self.root, reserve=int(size * 1.15))
+        self.backup_retry = 0
+        self.last_error = ""
         self.files(time.time())
         return name
 
     async def run(self):
+        maintenance = None
         while True:
             try:
+                if maintenance and maintenance.done():
+                    completed, maintenance = maintenance, None
+                    completed.result()
                 if self.pending:
                     await asyncio.to_thread(self.flush)
-                if time.time() - self.last.get("checked", 0) >= 300:
-                    await asyncio.to_thread(self.check)
+                if not maintenance and time.time() - self.last.get("checked", 0) >= 300:
+                    # The writer must keep flushing even during a long backup.
+                    maintenance = asyncio.create_task(asyncio.to_thread(self.check))
             except Exception as exc:
                 self.last_error = str(exc)
                 log.exception("storage")
-                await asyncio.sleep(30)
+                await asyncio.sleep(2)
             await asyncio.sleep(2)

@@ -168,23 +168,23 @@ def write_snapshot(folder, volume, image, feed, old):
             "tar",
             "-C",
             "/app/data",
-            "-czf",
+            # Keep the existing rollback format, but minimize the time for
+            # which the simulator has to remain stopped on a large volume.
+            "-I",
+            "gzip -1",
+            "-cf",
             "-",
             ".",
             stdout=f,
             stdin=sp.DEVNULL,
         )
         os.fsync(f.fileno())
-    # Read the entire compressed stream and check the essential files.
-    run("tar", "-tzf", part, stdout=sp.DEVNULL)
-    run(
-        "tar",
-        "-tzf",
-        part,
-        f"./{feed}/market_data.db",
-        f"./{feed}/knowledge.db",
-        f"./{feed}/.panel-password",
-        stdout=sp.DEVNULL,
+    # Read the entire compressed stream once and check the essential files.
+    members = set(output("tar", "-tzf", part).splitlines())
+    require(
+        all(f"./{feed}/{name}" in members for name in
+            ("market_data.db", "knowledge.db", ".panel-password")),
+        "Incomplete tar snapshot",
     )
     if Path(".env").exists():
         shutil.copyfile(".env", folder / "app.env")

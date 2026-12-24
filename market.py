@@ -21,6 +21,7 @@ class RestPacer:
         self.requests = self.limits = 0
         self.slow_until = 0.0
         self.candle_rest = self.candle_ws = 0
+        self.hour_reuse = 0
 
     async def acquire(self):
         async with self.lock:
@@ -52,6 +53,7 @@ class RestPacer:
             limits=self.limits,
             candles_rest=self.candle_rest,
             candles_ws=self.candle_ws,
+            hourly_reused=self.hour_reuse,
             wait=round(max(0, self.blocked_until - time.monotonic()), 1),
         )
 
@@ -203,6 +205,26 @@ class Market:
                     max(1, day + DAY - time.time()),
                 )
             )
+
+    def roll_hour(self, symbol, bars, hour):
+        """Append one completed hourly return, retaining the original 720-hour window."""
+        old = self.returns.get(symbol, {})
+        if len(old) != 720 or len(bars) < 3 or max(old) != hour - 7200:
+            return False
+        prev, last, sentinel = bars[-3:]
+        if [int(bar[0]) for bar in (prev, last, sentinel)] != [
+            (hour - offset) * 1000 for offset in (7200, 3600, 0)
+        ]:
+            return False
+        a, b = float(prev[4]), float(last[4])
+        if not (0 < a < float("inf") and 0 < b < float("inf")):
+            return False
+        recent = {t: v for t, v in old.items() if t >= hour - 720 * 3600}
+        if len(recent) != 719:
+            return False
+        recent[hour - 3600] = b / a - 1
+        self.returns[symbol] = recent
+        return True
 
     async def poll(self, get, symbols):
         while True:

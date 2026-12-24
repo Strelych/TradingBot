@@ -9,6 +9,7 @@ import hashlib
 import time
 from pathlib import Path
 from contextlib import closing
+from collections import deque
 from research import FIELDS, STRATEGIES
 from storage import DAY, atomic
 
@@ -150,6 +151,46 @@ def split_rows(records, seals, split):
     return fit, test
 
 
+def fill_rows(db, signature, start, now, split, seals, cap=30000):
+    """Scan all labels in exit order. Bound memory *after* filtering, per partition.
+
+    Sorting scalar rows avoids a multi-GB temporary sort of feature JSON.
+    Keep the tail of each partition, so high recent traffic cannot evict training.
+    """
+    windows = (deque(maxlen=cap), deque(maxlen=cap))
+    fence = 0
+    counts = dict(raw=0, usable=0, last=None)
+    if not db.in_transaction:
+        db.execute("BEGIN")
+        own = True
+    else:
+        own = False
+    try:
+        for key, t, e, label in db.execute(
+            """SELECT rowid,entry,exit,filled FROM fills WHERE signature=?
+            AND entry>=? AND exit<? ORDER BY exit,rowid""", (signature, start, now)
+        ):
+            counts["raw"] += 1
+            if (e < t or t < fence or label not in (0, 1)
+                    or any(t < s + 120 * DAY and e >= s for s in seals)
+                    or t < split <= e):
+                continue
+            windows[int(e >= split)].append((key, label))
+            counts["usable"] += 1
+            counts["last"] = fence = e
+        rows = []
+        for part, window in enumerate(windows):
+            for key, label in window:
+                record = db.execute("SELECT features FROM fills WHERE rowid=?", (key,)).fetchone()
+                rows.append((vector(json.loads(record[0])), label, part == 0))
+        counts.update(training=len(windows[0]), validation=len(windows[1]),
+                      positives=sum(r[1] for r in rows))
+        return rows, counts
+    finally:
+        if own:
+            db.rollback()
+
+
 def train(root, now, signature=""):
 
     info = read(root)
@@ -172,21 +213,9 @@ def train(root, now, signature=""):
             (signature, signature, now - 180 * DAY, now),
         ).fetchall()
         pinned = {r[0] for r in db.execute("SELECT name FROM models_pinned")}
-        fills = []
+        fills, fill_stats = [], {}
         if signature:
-            fence = 0
-            for t, e, label, x in db.execute(
-                "SELECT entry,exit,filled,features FROM fills WHERE signature=? AND entry>=? AND exit<? ORDER BY exit LIMIT 100000",
-                (signature, now - 180 * DAY, now),
-            ):
-                if (
-                    t < fence
-                    or any(t < start + 120 * DAY and e >= start for start in seals)
-                    or t < split <= e
-                ):
-                    continue
-                fills.append((vector(json.loads(x)), label, e < split))
-                fence = e
+            fills, fill_stats = fill_rows(db, signature, now - 180 * DAY, now, split, seals)
     fit, test = split_rows(reversed(records), seals, split)
     info.update(
         split=split,
@@ -195,6 +224,7 @@ def train(root, now, signature=""):
         dataset=hashlib.sha256(json.dumps([fit, test, fills]).encode()).hexdigest(),
         parameters=dict(iterations=120, depth=5, learning_rate=0.05, random_seed=14),
         fill_examples=len(fills),
+        fill_stats=fill_stats,
     )
     info.update(
         checked=now,

@@ -22,6 +22,8 @@ import sys
 import adaptive
 import exit_study
 import grid_study
+import pilot
+import fast_learning
 import psutil
 import market
 import risk
@@ -36,7 +38,7 @@ from runtime import DATA, FEED
 from signals import signals
 from web_ui import WEB_PAGE
 
-VERSION = "v15.2.3-paper"
+VERSION = "v15.3.0-paper"
 BRANCH = os.getenv("BOT_BRANCH", "unknown")
 REVISION = os.getenv("BOT_REVISION", "unknown")
 
@@ -587,6 +589,9 @@ def confirmed_candle(topic, row, now):
         updated = [*bars[:-1], [start, *values], [boundary]][-limit:]
         state.candle_cache[key] = (limit, (boundary + width) / 1000, updated)
         state.pacer.candle_ws += 1
+        if tf == "60" and hasattr(state, "market"):
+            if state.market.roll_hour(symbol, updated, boundary // 1000):
+                state.pacer.hour_reuse += 1
     except (ValueError, KeyError, TypeError, OverflowError):
         log_warn_throttle("kline", "invalid", "Некорректная свеча WS, ожидаем REST")
 
@@ -597,6 +602,12 @@ async def get_klines(symbol, interval, limit):
     cached = state.candle_cache.get(key)
     if cached and cached[0] == limit and cached[1] > time.time():
         return cached[2]
+    if cached and hasattr(state, "market") and 0 <= time.time() - cached[1] < 2:
+        # Give confirmed WS candles a chance to arrive before REST repair.
+        await asyncio.sleep(max(0, cached[1] + 2 - time.time()))
+        current = state.candle_cache.get(key)
+        if current and current[0] == limit and current[1] > time.time():
+            return current[2]
     if hasattr(state, "pacer"):
         state.pacer.candle_rest += 1
     data = await fetch_json(
@@ -1056,6 +1067,8 @@ async def apply_symbols(changes, automatic=False):
         config_api.commit_config(changes)
     if old - new and hasattr(state, "grid"):
         state.grid.retire(old - new, time.time())
+    if old - new and hasattr(state, "pilot"):
+        state.pilot.retire(old - new, time.time())
     for x in new ^ old:
         state.frames.pop(x, None)
         state.last_book.pop(x, None)
@@ -1433,12 +1446,14 @@ async def lifespan(app):
         state.league = adaptive.League(sys.modules[__name__], state, time.time())
         state.study = exit_study.Observer(state.league)
         state.grid = grid_study.Observer(state.league)
+        state.pilot = pilot.Observer(state.league)
         feeds = [
             bybit_ws_handler(),
             refresh_frames(),
             state.market.poll(public, lambda: CONFIG["symbols"]),
             state.market.writer(),
             learning.run(state.lab),
+            fast_learning.run(state.pilot),
             validation.run(state.lab, CONFIG),
         ]
         if state.auto_pairs:
@@ -1456,6 +1471,11 @@ async def lifespan(app):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Main pending orders are never restored. Record their terminal event
+        # while the old journal and reserved paper balance are still available.
+        for po in list(state.pending_orders):
+            po.meta["cancel_reason"] = "перезапуск"
+            cancel(po)
         state.save_stats()
         if hasattr(state, "league"):
             state.league.close()
@@ -1463,6 +1483,8 @@ async def lifespan(app):
                 state.study.close()
             if hasattr(state, "grid"):
                 state.grid.close()
+            if hasattr(state, "pilot"):
+                state.pilot.close()
         await close_http_session()
         state.db_conn.close()
 
@@ -2367,7 +2389,8 @@ def manage_exits(symbol, now, frame, bid, ask, account=None):
         if frame and now - frame["ts"] <= 60 and strategy_atr(frame, pos["strategy"]):
             pos["atr"] = strategy_atr(frame, pos["strategy"])
         px = bid if pos["side"] == "Buy" else ask
-        reason = manage_position(pos, px, pos["atr"], now)
+        variant = getattr(account, "exit_variant", None)
+        reason = manage_position(pos, px, pos["atr"], now, variant=variant)
         if reason:
             finalize_close(key, pos, px, reason, now=now, account=account)
             closed = True
@@ -2707,6 +2730,8 @@ def tick(now):
         state.league.checkpoint(now)
         if hasattr(state, "grid"):
             state.grid.tick(now)
+        if hasattr(state, "pilot"):
+            state.pilot.tick(now)
     if now - state.last_snapshot >= 10:
         rows = [
             (now, s, b["price"], b["imbalance"], b["signal"], b.get("trend", "UNKNOWN"))
@@ -3009,6 +3034,13 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
+@app.get("/api/pilot-study")
+async def pilot_study_api():
+    if not hasattr(state, "pilot"):
+        return {"error": "Для v15.3 нужен виртуальный поток Bybit"}
+    return state.pilot.report()
 
 
 @app.get("/api/grid-study")
